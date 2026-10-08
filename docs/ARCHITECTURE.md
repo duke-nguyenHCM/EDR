@@ -170,7 +170,7 @@ The agent serves a message-mode named pipe, `\\.\pipe\BastionAgent.Control`, wit
 
 ### Maintenance mode
 
-Maintenance mode suspends self-protection and prevention verdicts for 1 to 120 minutes and lets the service stop. The MSI enters it, passing `UNINSTALL_PASSPHRASE`, before uninstall or upgrade. The service accepts `SERVICE_CONTROL_STOP` only in these cases:
+Maintenance mode suspends self-protection and prevention verdicts for 1 to 120 minutes and lets the service stop. The MSI enters it, passing `UNINSTALL_PASSPHRASE`, before uninstall or upgrade, twice: once as a best-effort immediate action before costing, because Windows Installer probes the installed binaries for write access while checking for files in use, and once as the authoritative deferred action, which rolls the uninstall back if the passphrase is wrong. The service accepts `SERVICE_CONTROL_STOP` only in these cases:
 
 * tamper protection is off;
 * maintenance mode is active;

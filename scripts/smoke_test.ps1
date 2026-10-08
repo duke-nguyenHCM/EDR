@@ -207,7 +207,8 @@ level: medium
     $alive = Wait-Until { (Get-Service BastionAgent -ErrorAction SilentlyContinue).Status -eq "Running" } 30
     Check "agent running after the refused uninstall" $alive
     Write-Host "Tamper alerts so far (a refused uninstall is expected to raise some):"
-    $null = Get-TamperAlerts
+    $tamperBefore = @(Get-TamperAlerts).Count
+    Start-Sleep -Seconds 3   # past the driver's per-process tamper report interval
 
     Write-Host "==> Uninstall" -ForegroundColor Cyan
     $code = Invoke-Msi "/x `"$Msi`" UNINSTALL_PASSPHRASE=$Passphrase" "uninstall.log"
@@ -217,7 +218,8 @@ level: medium
     Check "driver service removed" ($LASTEXITCODE -eq 1060) "sc query exit $LASTEXITCODE"
     Check "program files removed" (-not (Test-Path (Join-Path $InstallDir "BastionAgent.exe")))
     Write-Host "Tamper alerts after uninstall:"
-    $null = Get-TamperAlerts
+    $tamperAfter = @(Get-TamperAlerts).Count
+    Check "a legitimate uninstall raises no tamper alerts" ($tamperAfter -eq $tamperBefore) "$($tamperAfter - $tamperBefore) new"
 } catch {
     Write-Host "FAIL  $_" -ForegroundColor Red
     $script:failures++

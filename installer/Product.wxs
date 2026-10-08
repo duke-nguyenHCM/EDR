@@ -139,6 +139,13 @@
          while upgrading from, or uninstalling, another version. -->
     <Binary Id="BastionCtlBinary" SourceFile="$(var.BinDir)\bastionctl.exe" />
 
+    <!-- Uninstall / upgrade, best effort, before costing: InstallValidate opens the installed
+         binaries for write access to detect files in use, which tamper protection would
+         block and report. The deferred action below remains the authoritative check. -->
+    <CustomAction Id="BstEnterMaintenanceEarly" BinaryRef="BastionCtlBinary"
+                  ExeCommand="maintenance --minutes 10 --passphrase &quot;[UNINSTALL_PASSPHRASE]&quot;"
+                  Execute="immediate" Return="ignore" HideTarget="yes" />
+
     <!-- Uninstall / upgrade: suspend self-protection (passphrase checked by the agent). -->
     <CustomAction Id="BstEnterMaintenance" BinaryRef="BastionCtlBinary"
                   ExeCommand="maintenance --minutes 30 --passphrase &quot;[UNINSTALL_PASSPHRASE]&quot;"
@@ -166,6 +173,8 @@
                   Execute="deferred" Impersonate="no" Return="ignore" HideTarget="yes" />
 
     <InstallExecuteSequence>
+      <Custom Action="BstEnterMaintenanceEarly" Before="CostInitialize"
+              Condition="(REMOVE~=&quot;ALL&quot;) OR WIX_UPGRADE_DETECTED" />
       <Custom Action="BstEnterMaintenance" Before="RemoveExistingProducts"
               Condition="(REMOVE~=&quot;ALL&quot;) OR WIX_UPGRADE_DETECTED" />
       <Custom Action="BstUninstallDriver" After="StopServices"
