@@ -4,6 +4,7 @@
  * keys and configuration key by anyone except the agent and the kernel.
  * This defeats "sc config BastionAgent start= disabled", "sc delete", and
  * direct registry tampering with the driver's Parameters/Instances keys.
+ * Reads are never affected.
  */
 #include "driver.h"
 
@@ -80,6 +81,10 @@ static NTSTATUS BstRegistryCallback(_In_ PVOID CallbackContext, _In_opt_ PVOID A
         return STATUS_SUCCESS;
     }
 
+    /* RegNtPreSetInformationKey is deliberately not filtered: its classes
+     * (last-write time, handle tags, WOW64/virtualization flags) cannot change
+     * values, keys or security, and advapi32 issues it on plain reads that use
+     * KEY_WOW64_64KEY, so filtering it breaks and alerts on legitimate readers. */
     switch (notifyClass) {
     case RegNtPreSetValueKey:
         object = ((PREG_SET_VALUE_KEY_INFORMATION)Argument2)->Object;
@@ -95,9 +100,6 @@ static NTSTATUS BstRegistryCallback(_In_ PVOID CallbackContext, _In_opt_ PVOID A
         break;
     case RegNtPreSetKeySecurity:
         object = ((PREG_SET_KEY_SECURITY_INFORMATION)Argument2)->Object;
-        break;
-    case RegNtPreSetInformationKey:
-        object = ((PREG_SET_INFORMATION_KEY_INFORMATION)Argument2)->Object;
         break;
     case RegNtPreRestoreKey:
         object = ((PREG_RESTORE_KEY_INFORMATION)Argument2)->Object;
