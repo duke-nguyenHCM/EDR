@@ -26,7 +26,7 @@ All user-mode binaries link the CRT and third-party libraries statically (vcpkg 
 
 Strings are capped: image 1024 characters, command line 8192 characters. Truncation is reported in the event flags.
 
-Events go into a bounded, non-paged queue of 8192 entries. A dedicated worker thread drains the queue with `FltSendMessage`. When the agent is slow or absent, events are dropped and counted rather than blocking the system. The counters are visible in `bastionctl driver status` and on the console's *Settings → Agent* card.
+Events go into a bounded, non-paged queue of 8192 entries. A dedicated worker thread drains the queue with `FltSendMessage`. When the agent is slow or absent, events are dropped and counted rather than blocking the system. The counters are shown by `bastionctl status` and on the console's *Settings → Agent* card.
 
 ### Pre-execution verdicts
 
@@ -38,7 +38,7 @@ When the agent enables verdict mode, process creation becomes synchronous:
 
 Several safeguards keep a slow or broken agent from hanging the machine:
 
-* **Timeout:** on timeout the process is allowed and the event is re-queued, flagged `VERDICT_TIMEOUT`. If the agent's late decision was "block", it kills the process.
+* **Timeout:** on timeout the process is allowed and the event is re-queued, flagged `VERDICT_TIMEOUT`. If the agent's late decision was "block", the agent kills the process.
 * **Circuit breaker:** three consecutive timeouts suspend synchronous verdicts for 30 seconds.
 * **Exempt creators:** processes created by the agent itself or by other protected processes never wait for a verdict.
 * **Disconnect:** verdict mode is switched off when the agent disconnects.
@@ -55,7 +55,7 @@ When tamper protection is on, the agent sets the protection flags `PROCESS | FIL
 |-----------|----------|-----|
 | `ObRegisterCallbacks` (process and thread) | Agent process | Removes `PROCESS_TERMINATE`, `VM_WRITE`, `VM_OPERATION`, `CREATE_THREAD`, `SUSPEND_RESUME` and `SET_INFORMATION` from process handles, and terminate, suspend, set-context, set-information and impersonation rights from thread handles, when other processes open them. Kernel handles and protected processes are exempt. |
 | `IRP_MJ_CREATE` pre/post | Install folder, `%ProgramData%\Bastion` | Denies opens that request write, append, attribute or EA changes, delete, `WRITE_DAC` or `WRITE_OWNER` in the protected paths. A fast path skips any name that contains neither "bastion" nor "~" (short names). Opens by file ID are checked after the create, once the name is known. |
-| `IRP_MJ_SET_INFORMATION` | Same paths | Denies rename, delete-on-close, hard links and renames *into* protected paths. |
+| `IRP_MJ_SET_INFORMATION` | Same paths | Denies delete dispositions, truncation and extension (end-of-file and allocation size), renames and hard links, including renames and links *into* protected paths. |
 | `CmRegisterCallbackEx` | `Services\BastionAgent`, `Services\BastionDrv`, `HKLM\SOFTWARE\Bastion` | Denies set/delete value, delete key, rename, set-information, security changes and hive restore/replace. |
 | Filter unload / instance teardown | Driver | `FilterUnloadCallback` and `InstanceQueryTeardown` return `STATUS_FLT_DO_NOT_DETACH` while protection is on. `FLTFL_REGISTRATION_DO_NOT_SUPPORT_SERVICE_STOP` blocks `sc stop`. |
 
@@ -155,7 +155,7 @@ Performance measures:
 
 ### Control API
 
-The agent serves a message-mode named pipe, `\\.\pipe\BastionAgent.Control`, with one JSON request or response per message. Clients can subscribe to live events: `process`, `threat`, `scan` and `status`.
+The agent serves a message-mode named pipe, `\\.\pipe\BastionAgent.Control`, with one JSON request or response per message. Clients can subscribe to live events: `process`, `threat`, `scan` and `rules`.
 
 * **Pipe ACL.** The DACL is `D:P(A;;GA;;;SY)(A;;GA;;;BA)`, so only SYSTEM and elevated administrators can open it. It is created with `FILE_FLAG_FIRST_PIPE_INSTANCE`, so a squatter cannot pre-create it.
 * **Client identification.** The agent identifies each client with `GetNamedPipeClientProcessId` and the client's image path:

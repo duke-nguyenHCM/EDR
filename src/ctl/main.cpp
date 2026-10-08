@@ -135,6 +135,10 @@ int CmdStatus() {
     printf("  Sensor             : %s\n", Str(s, "sensor").c_str());
     printf("  Kernel driver      : %s%s\n", d.value("connected", false) ? "connected" : "NOT CONNECTED",
            d.value("connected", false) ? "" : (" (" + Str(d, "error") + ")").c_str());
+    if (d.value("connected", false) && d.contains("eventsSent"))
+        printf("  Kernel events      : %lld delivered, %lld dropped, %lld verdict timeouts, %lld tamper attempts blocked\n",
+               d.value("eventsSent", 0LL), d.value("eventsDropped", 0LL), d.value("verdictTimeouts", 0LL),
+               d.value("tamperBlocked", 0LL));
     printf("  Protection         : %s\n", s.value("protected", false) ? "ACTIVE" : "inactive");
     printf("  EDR mode           : %s (respond at level >= %s, prevention %s)\n",
            p.value("protectMode", true) ? "Protect" : "Detect", Str(p, "responseLevel").c_str(),
