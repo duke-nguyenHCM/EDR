@@ -1,0 +1,31 @@
+#include <windows.h>
+#include "bastion_version.h"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION     BST_VERSION_MAJOR, BST_VERSION_MINOR, BST_VERSION_PATCH, BST_VERSION_BUILD
+ PRODUCTVERSION  BST_VERSION_MAJOR, BST_VERSION_MINOR, BST_VERSION_PATCH, BST_VERSION_BUILD
+ FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
+ FILEFLAGS       0
+ FILEOS          VOS_NT_WINDOWS32
+ FILETYPE        VFT_DRV
+ FILESUBTYPE     VFT2_DRV_SYSTEM
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      BST_COMPANY_NAME
+            VALUE "FileDescription",  "Bastion Endpoint Security Kernel Sensor"
+            VALUE "FileVersion",      BST_VERSION_STRING
+            VALUE "InternalName",     "BastionDrv.sys"
+            VALUE "LegalCopyright",   BST_COPYRIGHT
+            VALUE "OriginalFilename", "BastionDrv.sys"
+            VALUE "ProductName",      BST_PRODUCT_NAME
+            VALUE "ProductVersion",   BST_VERSION_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

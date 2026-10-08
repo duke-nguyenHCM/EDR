@@ -1,0 +1,28 @@
+title: Shadow Copy Created to Steal Locked Files
+id: 59ca56be-5db0-42b8-846f-afd3bbfc16de
+status: stable
+description: Detects creation of a shadow copy via vssadmin or WMIC, used to copy locked files such as NTDS.dit or SAM.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.credential-access
+  - attack.t1003.003
+detection:
+  selection_vssadmin:
+    Image|endswith: '\vssadmin.exe'
+    CommandLine|contains|all:
+      - 'create'
+      - 'shadow'
+  selection_wmic:
+    Image|endswith: '\wmic.exe'
+    CommandLine|contains|all:
+      - 'shadowcopy'
+      - 'call'
+      - 'create'
+  condition: 1 of selection_*
+falsepositives:
+  - Backup software
+level: medium

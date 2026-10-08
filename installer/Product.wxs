@@ -1,0 +1,187 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Bastion Endpoint Security - MSI package (WiX Toolset v5).
+
+  Build:   scripts\build.ps1   (or see .github/workflows/build.yml)
+
+  Public properties
+    INSTALLFOLDER         install directory (default C:\Program Files\Bastion)
+    AGENT_PASSPHRASE      optional; protects tamper-protection changes and uninstall
+    UNINSTALL_PASSPHRASE  required to uninstall/upgrade when a passphrase is set
+    DEV_MODE=1            development only: the driver accepts any admin agent client
+
+  Silent install:    msiexec /i BastionEndpointSecurity.msi /qn AGENT_PASSPHRASE="..."
+  Silent uninstall:  msiexec /x BastionEndpointSecurity.msi /qn UNINSTALL_PASSPHRASE="..."
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <Package Name="Bastion Endpoint Security"
+           Manufacturer="Bastion Security"
+           Version="$(var.ProductVersion)"
+           UpgradeCode="5664e556-0cf1-4a4f-8bf9-dc159328c72f"
+           Scope="perMachine"
+           Compressed="yes"
+           InstallerVersion="500">
+
+    <SummaryInformation Description="Bastion Endpoint Security - EDR and EPP agent" Manufacturer="Bastion Security" />
+
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Launch Condition="Installed OR VersionNT64" Message="[ProductName] requires 64-bit Windows 10 or Windows 11." />
+    <Launch Condition="Privileged" Message="[ProductName] must be installed by an administrator." />
+
+    <Icon Id="BastionIcon" SourceFile="$(var.AssetsDir)\bastion.ico" />
+    <Property Id="ARPPRODUCTICON" Value="BastionIcon" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <!-- Repair would rewrite tamper-protected files; reinstall/upgrade instead. -->
+    <Property Id="ARPNOREPAIR" Value="1" />
+    <Property Id="ARPCOMMENTS" Value="Endpoint detection and response with anti-malware file scanning." />
+
+    <Property Id="AGENT_PASSPHRASE" Hidden="yes" Secure="yes" />
+    <Property Id="UNINSTALL_PASSPHRASE" Hidden="yes" Secure="yes" />
+    <Property Id="DEV_MODE" Value="0" Secure="yes" />
+
+    <!-- Keep the previous install location on upgrade. -->
+    <Property Id="INSTALLFOLDER" Secure="yes">
+      <RegistrySearch Id="PreviousInstallDir" Root="HKLM" Key="SOFTWARE\Bastion" Name="InstallDir"
+                      Type="raw" Bitness="always64" />
+    </Property>
+
+    <!-- ===================================================== directories -->
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Bastion">
+        <Directory Id="RulesFolder" Name="Rules">
+          <Directory Id="RulesYaraFolder" Name="yara" />
+          <Directory Id="RulesSigmaFolder" Name="sigma" />
+        </Directory>
+        <Directory Id="DriverPackageFolder" Name="Driver" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="System64Folder">
+      <Directory Id="DriversFolder" Name="drivers" />
+    </StandardDirectory>
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="DataFolder" Name="Bastion" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ProgramMenuDir" Name="Bastion Endpoint Security" />
+    </StandardDirectory>
+
+    <!-- ===================================================== components -->
+    <ComponentGroup Id="CoreComponents" Directory="INSTALLFOLDER">
+      <Component Id="AgentService">
+        <File Id="BastionAgentExe" Source="$(var.BinDir)\BastionAgent.exe" KeyPath="yes" />
+        <ServiceInstall Id="AgentServiceInstall"
+                        Name="BastionAgent"
+                        DisplayName="Bastion Endpoint Security Agent"
+                        Description="Bastion Endpoint Security: EDR detection and response, YARA file scanning and anti-tamper protection."
+                        Type="ownProcess"
+                        Start="auto"
+                        ErrorControl="normal"
+                        Vital="yes" />
+        <ServiceControl Id="AgentServiceControl" Name="BastionAgent" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+      </Component>
+      <Component Id="CommandLine">
+        <File Id="BastionCtlExe" Source="$(var.BinDir)\bastionctl.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="Console">
+        <File Id="BastionConsoleExe" Source="$(var.BinDir)\BastionConsole.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="ProductRegistration">
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Bastion">
+          <RegistryValue Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+          <RegistryValue Name="DataDir" Type="string" Value="[DataFolder]" />
+          <RegistryValue Name="Version" Type="string" Value="$(var.ProductVersion)" />
+        </RegistryKey>
+      </Component>
+      <Component Id="Readme">
+        <File Id="ReadmeFile" Source="$(var.DocsDir)\README.md" Name="README.md" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="DriverComponents">
+      <Component Id="KernelDriver" Directory="DriversFolder">
+        <File Id="BastionDrvSys" Source="$(var.DriverDir)\BastionDrv.sys" KeyPath="yes" />
+      </Component>
+      <Component Id="DriverPackage" Directory="DriverPackageFolder">
+        <File Id="BastionDrvInf" Source="$(var.DriverDir)\BastionDrv.inf" KeyPath="yes" />
+        <File Id="BastionDrvSysCopy" Source="$(var.DriverDir)\BastionDrv.sys" Name="BastionDrv.sys" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="ShortcutComponents" Directory="ProgramMenuDir">
+      <Component Id="StartMenuShortcuts">
+        <Shortcut Id="ConsoleShortcut"
+                  Name="Bastion Endpoint Security"
+                  Description="Open the Bastion Endpoint Security console"
+                  Target="[#BastionConsoleExe]"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="RemoveProgramMenuDir" On="uninstall" />
+        <RegistryValue Root="HKLM" Key="SOFTWARE\Bastion" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="Complete" Title="Bastion Endpoint Security" Level="1" AllowAbsent="no">
+      <ComponentGroupRef Id="CoreComponents" />
+      <ComponentGroupRef Id="DriverComponents" />
+      <ComponentGroupRef Id="ShortcutComponents" />
+      <ComponentGroupRef Id="RuleComponents" />
+    </Feature>
+
+    <!-- ===================================================== custom actions
+         All actions run bastionctl as LocalSystem (deferred, no impersonation).
+         The copy embedded in the Binary table is used so the actions also work
+         while upgrading from, or uninstalling, another version. -->
+    <Binary Id="BastionCtlBinary" SourceFile="$(var.BinDir)\bastionctl.exe" />
+
+    <!-- Uninstall / upgrade: suspend self-protection (passphrase checked by the agent). -->
+    <CustomAction Id="BstEnterMaintenance" BinaryRef="BastionCtlBinary"
+                  ExeCommand="maintenance --minutes 30 --passphrase &quot;[UNINSTALL_PASSPHRASE]&quot;"
+                  Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" />
+
+    <!-- Install: register and load the kernel sensor (protection starts disabled; the agent enables it). -->
+    <CustomAction Id="BstInstallDriver" BinaryRef="BastionCtlBinary"
+                  ExeCommand="driver install --install-dir &quot;[INSTALLFOLDER] &quot; --data-dir &quot;[DataFolder] &quot;"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="BstInstallDriverDev" BinaryRef="BastionCtlBinary"
+                  ExeCommand="driver install --dev --install-dir &quot;[INSTALLFOLDER] &quot; --data-dir &quot;[DataFolder] &quot;"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="BstRollbackDriver" BinaryRef="BastionCtlBinary"
+                  ExeCommand="driver uninstall"
+                  Execute="rollback" Impersonate="no" Return="ignore" />
+
+    <!-- Uninstall: unload and remove the kernel sensor once the agent has stopped. -->
+    <CustomAction Id="BstUninstallDriver" BinaryRef="BastionCtlBinary"
+                  ExeCommand="driver uninstall"
+                  Execute="deferred" Impersonate="no" Return="check" />
+
+    <!-- Optional passphrase supplied at install time (uses the installed, trusted CLI). -->
+    <CustomAction Id="BstSetPassphrase" FileRef="BastionCtlExe"
+                  ExeCommand="passphrase set &quot;[AGENT_PASSPHRASE]&quot;"
+                  Execute="deferred" Impersonate="no" Return="ignore" HideTarget="yes" />
+
+    <InstallExecuteSequence>
+      <Custom Action="BstEnterMaintenance" Before="RemoveExistingProducts"
+              Condition="(REMOVE~=&quot;ALL&quot;) OR WIX_UPGRADE_DETECTED" />
+      <Custom Action="BstUninstallDriver" After="StopServices"
+              Condition="REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="BstRollbackDriver" Before="BstInstallDriver"
+              Condition="NOT (REMOVE~=&quot;ALL&quot;) AND NOT WIX_UPGRADE_DETECTED" />
+      <Custom Action="BstInstallDriver" After="InstallFiles"
+              Condition="NOT (REMOVE~=&quot;ALL&quot;) AND DEV_MODE&lt;&gt;&quot;1&quot;" />
+      <Custom Action="BstInstallDriverDev" After="BstInstallDriver"
+              Condition="NOT (REMOVE~=&quot;ALL&quot;) AND DEV_MODE=&quot;1&quot;" />
+      <Custom Action="BstSetPassphrase" After="StartServices"
+              Condition="NOT (REMOVE~=&quot;ALL&quot;) AND AGENT_PASSPHRASE" />
+    </InstallExecuteSequence>
+
+    <!-- ===================================================== user interface -->
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.InstallerDir)\license.rtf" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(var.InstallerDir)\banner.bmp" />
+    <WixVariable Id="WixUIDialogBmp" Value="$(var.InstallerDir)\dialog.bmp" />
+  </Package>
+</Wix>

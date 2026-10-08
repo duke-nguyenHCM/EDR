@@ -1,0 +1,47 @@
+title: Shadow Copy Deletion
+id: 35e11acc-6255-49e8-8e8d-c5cd3f30659b
+status: stable
+description: Detects deletion of Volume Shadow Copies or backup catalogs, a hallmark of ransomware preparing to encrypt data.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.impact
+  - attack.t1490
+detection:
+  selection_vssadmin:
+    Image|endswith: '\vssadmin.exe'
+    CommandLine|contains|all:
+      - 'delete'
+      - 'shadows'
+  selection_vssadmin_resize:
+    Image|endswith: '\vssadmin.exe'
+    CommandLine|contains|all:
+      - 'resize'
+      - 'shadowstorage'
+  selection_wmic:
+    Image|endswith: '\wmic.exe'
+    CommandLine|contains|all:
+      - 'shadowcopy'
+      - 'delete'
+  selection_wbadmin:
+    Image|endswith: '\wbadmin.exe'
+    CommandLine|contains|all:
+      - 'delete'
+    CommandLine|contains:
+      - 'catalog'
+      - 'systemstatebackup'
+      - 'backup'
+  selection_powershell:
+    CommandLine|contains|all:
+      - 'Win32_ShadowCopy'
+    CommandLine|contains:
+      - 'Delete()'
+      - 'Remove-WmiObject'
+      - 'Remove-CimInstance'
+  condition: 1 of selection_*
+falsepositives:
+  - Backup software rotating its own snapshots (verify the parent process)
+level: critical

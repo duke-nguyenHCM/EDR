@@ -1,0 +1,104 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Fast, portable checks: Sigma engine + rule corpus, YARA rules, rule hygiene.
+  rules-and-engine:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libyaml-cpp-dev yara python3-yaml ninja-build
+      - name: Build Sigma engine tests
+        run: |
+          cmake -S tests -B build-tests -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+                -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+          cmake --build build-tests
+      - name: Sigma engine + shipped rule corpus
+        run: ./build-tests/sigma_tests rules/sigma tests/sigma_samples.yml
+      - name: Sigma YAML hygiene (duplicate keys)
+        run: python3 scripts/check_yaml_duplicates.py rules/sigma
+      - name: YARA rules (positives, negatives, false-positive sweep)
+        run: python3 tests/yara_tests.py
+      - name: Installer rule fragment
+        run: python3 scripts/gen_rules_wxs.py rules /tmp/Rules.wxs
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .vcpkg-cache
+          key: vcpkg-x64-windows-static-${{ hashFiles('vcpkg.json') }}
+
+      - name: Bootstrap vcpkg
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch 2026.07.29 https://github.com/microsoft/vcpkg "$env:RUNNER_TEMP\vcpkg"
+          & "$env:RUNNER_TEMP\vcpkg\bootstrap-vcpkg.bat" -disableMetrics
+          New-Item -ItemType Directory -Force "$env:GITHUB_WORKSPACE\.vcpkg-cache" | Out-Null
+          "VCPKG_ROOT=$env:RUNNER_TEMP\vcpkg" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "VCPKG_BINARY_SOURCES=clear;files,$env:GITHUB_WORKSPACE\.vcpkg-cache,readwrite" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Configure (builds vcpkg dependencies)
+        shell: pwsh
+        run: ./scripts/build.ps1 -Steps configure -BuildNumber ${{ github.run_number }}
+
+      - name: Save vcpkg binary cache
+        if: always() && steps.vcpkg-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: .vcpkg-cache
+          key: vcpkg-x64-windows-static-${{ hashFiles('vcpkg.json') }}
+
+      - name: Build user-mode components and run tests
+        shell: pwsh
+        run: ./scripts/build.ps1 -Steps build,test -BuildNumber ${{ github.run_number }}
+
+      - name: Build kernel driver (WDK)
+        shell: pwsh
+        run: ./scripts/build.ps1 -Steps driver -BuildNumber ${{ github.run_number }}
+
+      - name: Install WiX Toolset
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add --global WixToolset.UI.wixext/5.0.2
+
+      - name: Stage, test-sign and package MSI
+        shell: pwsh
+        run: ./scripts/build.ps1 -Steps stage,sign,msi -TestSign -BuildNumber ${{ github.run_number }}
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: BastionEndpointSecurity-msi
+          path: |
+            out/dist/*.msi
+            out/dist/*.cer
+          if-no-files-found: error
+
+      - name: Upload binaries and symbols
+        uses: actions/upload-artifact@v4
+        with:
+          name: BastionEndpointSecurity-binaries
+          path: |
+            out/stage/bin
+            out/stage/driver
+            out/stage/symbols

@@ -1,0 +1,164 @@
+// Bastion Endpoint Security - agent core: owns every subsystem, runs the
+// detection pipeline and serves the control channel.
+#pragma once
+
+#include <nlohmann/json.hpp>
+
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "../sigma/sigma.h"
+#include "config.h"
+#include "driver_client.h"
+#include "enrich.h"
+#include "etw_monitor.h"
+#include "ipc_server.h"
+#include "process_table.h"
+#include "raw_event.h"
+#include "remediation.h"
+#include "scanner.h"
+#include "storage.h"
+#include "yara_engine.h"
+
+namespace bastion::agent {
+
+using json = nlohmann::json;
+
+class Agent {
+public:
+    Agent();
+    ~Agent();
+
+    bool Start(std::string* error);
+    void Stop();
+
+    // Service control: stop is only accepted when tamper protection is off or
+    // during an authorized maintenance window (uninstall / upgrade).
+    bool AcceptsStop() const;
+    void SetControlsChangedCallback(std::function<void()> cb) { onControlsChanged_ = std::move(cb); }
+
+    // ---- subsystem access (used by components)
+    Config& config() { return config_; }
+    Storage& storage() { return storage_; }
+    ProcessTable& processes() { return processes_; }
+    PathConverter& paths() { return paths_; }
+    SidResolver& sids() { return sids_; }
+    FileInfoCache& files() { return files_; }
+    YaraEngine& yara() { return yara_; }
+    Remediator& remediator() { return remediator_; }
+    ScanManager& scanner() { return *scanner_; }
+    std::shared_ptr<const sigma::RuleSet> sigmaRules() const;
+    std::shared_ptr<const Policy> CurrentPolicy() const;
+
+    void Broadcast(const std::string& topic, const json& data);
+    bool IsExcluded(const std::wstring& path) const;
+
+    // Raises a threat (rate limited per rule), stores and publishes it.
+    void RaiseThreat(ThreatRecord& threat);
+    // EPP response: kill processes using the file, delete it, raise a threat.
+    void HandleMaliciousFile(const std::wstring& path, const std::vector<YaraMatch>& matches, uint32_t pid,
+                             const std::string& source, bool executionBlocked);
+
+private:
+    // ---- sensors
+    void ConnectSensors();
+    bool ConnectDriver();
+    void OnDriverDisconnected();
+    void ApplyDriverPolicy();
+
+    // ---- pipeline
+    struct Analysis {
+        ProcessPtr process;
+        std::vector<sigma::Match> sigmaMatches;
+        std::vector<YaraMatch> yaraMatches;
+        bool imageUnknown = false;
+        bool block = false;          // policy says prevent
+        bool verdictApplied = false; // kernel blocked creation
+        bool duplicate = false;
+        std::string sensor;
+    };
+    void SubmitRaw(RawEvent&& ev);
+    uint32_t OnVerdict(RawEvent&& ev);
+    Analysis Analyze(RawEvent& ev, bool synchronous);
+    void Commit(Analysis& a);
+    void PipelineLoop();
+    void HandleTamper(const RawEvent& ev);
+    void HandleExit(const RawEvent& ev);
+
+    // ---- rules
+    void LoadRules();
+    void RuleWatcherLoop();
+
+    // ---- control channel
+    json HandleRequest(const std::string& cmd, const json& args, bool trusted);
+    json StatusJson();
+    json RulesJson();
+    json ProcessJson(const ProcessInfo& p) const;
+    void SetTamperProtection(bool enabled);
+    void EnterMaintenance(int minutes);
+    void LeaveMaintenance();
+
+    void SchedulerLoop();
+    void AppendAlertLog(const ThreatRecord& t);
+    void UpdatePolicy(const Policy& p, bool persist);
+    void ConfigureServiceRecovery();
+
+    Config config_;
+    Storage storage_;
+    ProcessTable processes_;
+    PathConverter paths_;
+    SidResolver sids_;
+    FileInfoCache files_;
+    YaraEngine yara_;
+    DriverClient driver_;
+    EtwProcessMonitor etw_;
+    Remediator remediator_;
+    std::unique_ptr<ScanManager> scanner_;
+    IpcServer ipc_;
+
+    mutable std::mutex rulesMu_;
+    std::shared_ptr<const sigma::RuleSet> sigma_;
+    mutable std::mutex policyMu_;
+    std::shared_ptr<const Policy> policy_;
+    std::mutex recentFilesMu_;
+    std::map<std::wstring, int64_t> recentMaliciousFiles_;  // dedupe concurrent detections
+    int64_t lastDriverAttemptMs_ = 0;
+
+    // pipeline queue
+    std::mutex pipeMu_;
+    std::condition_variable pipeCv_;
+    std::deque<RawEvent> rawQueue_;
+    std::deque<Analysis> commitQueue_;
+    std::thread pipeline_;
+
+    std::thread scheduler_;
+    std::thread ruleWatcher_;
+    win::Handle stopEvent_;
+    std::atomic<bool> stopping_{false};
+    std::atomic<bool> driverConnected_{false};
+    std::atomic<bool> reconnectDriver_{false};
+    BST_HELLO_REPLY driverInfo_{};
+    std::string driverError_;
+    std::atomic<int64_t> maintenanceUntil_{0};
+    std::function<void()> onControlsChanged_;
+    int64_t startedMs_ = 0;
+
+    // threat rate limiting
+    std::mutex rateMu_;
+    std::map<std::string, std::deque<int64_t>> threatTimes_;
+    std::atomic<uint64_t> suppressedThreats_{0};
+
+    std::atomic<uint64_t> eventsProcessed_{0};
+    std::atomic<uint64_t> processesBlocked_{0};
+    std::mutex alertLogMu_;
+};
+
+}  // namespace bastion::agent

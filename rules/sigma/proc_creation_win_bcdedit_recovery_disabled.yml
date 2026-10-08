@@ -1,0 +1,28 @@
+title: Boot Recovery Disabled with Bcdedit
+id: 4375b218-8ac4-4df3-a4de-375c57d2b80d
+status: stable
+description: Detects bcdedit.exe disabling Windows recovery or ignoring boot failures, commonly performed by ransomware.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.impact
+  - attack.t1490
+detection:
+  selection_img:
+    - Image|endswith: '\bcdedit.exe'
+    - OriginalFileName: 'bcdedit.exe'
+  selection_recovery:
+    CommandLine|contains|all:
+      - 'recoveryenabled'
+      - 'no'
+  selection_policy:
+    CommandLine|contains|all:
+      - 'bootstatuspolicy'
+      - 'ignoreallfailures'
+  condition: selection_img and (selection_recovery or selection_policy)
+falsepositives:
+  - Kiosk or lab images that deliberately disable recovery
+level: critical

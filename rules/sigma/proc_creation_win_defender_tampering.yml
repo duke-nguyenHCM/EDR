@@ -1,0 +1,42 @@
+title: Microsoft Defender Tampering
+id: 156e2af7-8de0-4636-aa4b-e6074514c9f1
+status: stable
+description: Detects attempts to disable Microsoft Defender protections or add exclusions from the command line.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.defense-evasion
+  - attack.t1562.001
+detection:
+  selection_cmdlet:
+    CommandLine|contains:
+      - 'Set-MpPreference'
+      - 'Add-MpPreference'
+  selection_setting:
+    CommandLine|contains:
+      - 'DisableRealtimeMonitoring'
+      - 'DisableBehaviorMonitoring'
+      - 'DisableIOAVProtection'
+      - 'DisableScriptScanning'
+      - 'DisableBlockAtFirstSeen'
+      - 'ExclusionPath'
+      - 'ExclusionProcess'
+      - 'ExclusionExtension'
+  selection_sc:
+    CommandLine|contains:
+      - 'WinDefend'
+      - 'WdNisSvc'
+      - 'Sense'
+    CommandLine|contains|all:
+      - 'sc'
+    CommandLine|windash|contains:
+      - ' stop '
+      - ' delete '
+      - ' config '
+  condition: (selection_cmdlet and selection_setting) or selection_sc
+falsepositives:
+  - Administrators configuring exclusions for line-of-business software
+level: high

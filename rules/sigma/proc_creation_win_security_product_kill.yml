@@ -1,0 +1,46 @@
+title: Attempt to Stop Security Products
+id: eb6c50f6-eaaa-4652-ab52-130f15f67787
+status: stable
+description: Detects command lines that try to kill, stop, unload or reconfigure endpoint security components, including Bastion itself.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.defense-evasion
+  - attack.t1562.001
+  - attack.t1489
+detection:
+  selection_taskkill:
+    Image|endswith: '\taskkill.exe'
+    CommandLine|contains:
+      - 'BastionAgent'
+      - 'MsMpEng'
+      - 'MsSense'
+      - 'SentinelAgent'
+      - 'CSFalcon'
+  selection_service_img:
+    Image|endswith:
+      - '\sc.exe'
+      - '\net.exe'
+      - '\net1.exe'
+  selection_service_name:
+    CommandLine|contains:
+      - 'BastionAgent'
+      - 'BastionDrv'
+  selection_service_action:
+    CommandLine|contains:
+      - ' stop'
+      - ' delete'
+      - ' config'
+      - ' pause'
+  selection_fltmc:
+    Image|endswith: '\fltmc.exe'
+    CommandLine|contains:
+      - 'unload'
+      - 'detach'
+  condition: selection_taskkill or all of selection_service_* or selection_fltmc
+falsepositives:
+  - Authorized maintenance by IT staff
+level: high

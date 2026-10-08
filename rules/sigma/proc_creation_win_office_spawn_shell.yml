@@ -1,0 +1,43 @@
+title: Office Application Spawning Shell or LOLBin
+id: 6dabdfee-1503-4fa0-a2f4-c39b01304219
+status: stable
+description: Detects Microsoft Office applications starting command interpreters or living-off-the-land binaries, typical for malicious macros and exploits.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.execution
+  - attack.t1204.002
+  - attack.t1059
+detection:
+  selection_parent:
+    ParentImage|endswith:
+      - '\winword.exe'
+      - '\excel.exe'
+      - '\powerpnt.exe'
+      - '\outlook.exe'
+      - '\msaccess.exe'
+      - '\mspub.exe'
+      - '\onenote.exe'
+      - '\visio.exe'
+  selection_child:
+    Image|endswith:
+      - '\cmd.exe'
+      - '\powershell.exe'
+      - '\pwsh.exe'
+      - '\wscript.exe'
+      - '\cscript.exe'
+      - '\mshta.exe'
+      - '\rundll32.exe'
+      - '\regsvr32.exe'
+      - '\certutil.exe'
+      - '\bitsadmin.exe'
+      - '\msbuild.exe'
+      - '\schtasks.exe'
+      - '\wmic.exe'
+  condition: all of selection_*
+falsepositives:
+  - Office add-ins that shell out (rare, verify)
+level: high

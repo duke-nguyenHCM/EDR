@@ -1,0 +1,24 @@
+title: Run Key Persistence via Reg.exe
+id: 12068531-0ec5-4b06-94bd-4ebe2dfcb3bb
+status: stable
+description: Detects reg.exe adding values to Run or RunOnce autostart keys.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.persistence
+  - attack.t1547.001
+detection:
+  selection_img:
+    - Image|endswith: '\reg.exe'
+    - OriginalFileName: 'reg.exe'
+  selection_cli:
+    CommandLine|contains|all:
+      - ' add '
+      - '\CurrentVersion\Run'
+  condition: all of selection_*
+falsepositives:
+  - Software installers and login scripts
+level: medium

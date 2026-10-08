@@ -1,0 +1,41 @@
+title: Active Directory Reconnaissance
+id: e15231b0-9836-4d49-bb17-3c8dbf26bb83
+status: stable
+description: Detects common Active Directory discovery commands (privileged groups, trusts, domain controllers, AdFind).
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.discovery
+  - attack.t1087.002
+  - attack.t1482
+detection:
+  selection_net_img:
+    Image|endswith:
+      - '\net.exe'
+      - '\net1.exe'
+  selection_net_group:
+    CommandLine|contains:
+      - 'domain admins'
+      - 'enterprise admins'
+      - 'domain controllers'
+  selection_net_domain:
+    CommandLine|contains: '/do'
+  selection_nltest:
+    Image|endswith: '\nltest.exe'
+    CommandLine|contains:
+      - 'domain_trusts'
+      - 'dclist'
+      - 'all_trusts'
+  selection_adfind:
+    - Image|endswith: '\adfind.exe'
+    - CommandLine|contains:
+        - 'objectcategory=computer'
+        - 'trustdmp'
+        - '-gcb -sc'
+  condition: all of selection_net_* or selection_nltest or selection_adfind
+falsepositives:
+  - Directory administration and inventory tools
+level: medium

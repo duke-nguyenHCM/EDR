@@ -1,0 +1,36 @@
+title: Script Host Running Script from User Folder
+id: 53defb2e-e5fa-4b4f-ac1e-2fd168c0ca53
+status: stable
+description: Detects wscript/cscript executing JavaScript or VBScript from Downloads, Temp or Public folders, typical of phishing attachments.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.execution
+  - attack.t1059.005
+  - attack.t1059.007
+  - attack.t1204.002
+detection:
+  selection_img:
+    Image|endswith:
+      - '\wscript.exe'
+      - '\cscript.exe'
+  selection_folder:
+    CommandLine|contains:
+      - '\Downloads\'
+      - '\AppData\Local\Temp\'
+      - '\Users\Public\'
+      - '\INetCache\'
+  selection_ext:
+    CommandLine|contains:
+      - '.js'
+      - '.jse'
+      - '.vbs'
+      - '.vbe'
+      - '.wsf'
+  condition: all of selection_*
+falsepositives:
+  - Login scripts copied to temp folders
+level: medium

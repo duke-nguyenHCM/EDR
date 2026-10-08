@@ -1,0 +1,34 @@
+title: PowerShell Encoded Command
+id: 9fdc8524-7bb8-4171-993c-f9060ab1e56e
+status: stable
+description: Detects PowerShell started with a base64 encoded command, a common technique to hide malicious scripts from command line inspection.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.execution
+  - attack.t1059.001
+  - attack.defense-evasion
+  - attack.t1027
+detection:
+  selection_img:
+    - Image|endswith:
+        - '\powershell.exe'
+        - '\pwsh.exe'
+    - OriginalFileName:
+        - 'PowerShell.EXE'
+        - 'pwsh.dll'
+  selection_cli:
+    CommandLine|windash|contains:
+      - ' -e '
+      - ' -en '
+      - ' -enc '
+      - ' -enco'
+      - ' -ec '
+      - ' -encodedcommand '
+  condition: all of selection_*
+falsepositives:
+  - Some management agents (e.g. SCCM) and installers use encoded commands
+level: medium

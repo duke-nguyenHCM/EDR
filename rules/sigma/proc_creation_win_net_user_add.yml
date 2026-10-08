@@ -1,0 +1,25 @@
+title: Local User Account Created
+id: 5e8622ff-c34e-466a-af77-681a73a1a084
+status: stable
+description: Detects creation of local user accounts with net.exe.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.persistence
+  - attack.t1136.001
+detection:
+  selection_img:
+    Image|endswith:
+      - '\net.exe'
+      - '\net1.exe'
+  selection_cli:
+    CommandLine|contains|all:
+      - ' user '
+      - '/add'
+  condition: all of selection_*
+falsepositives:
+  - Help desk account provisioning
+level: medium

@@ -1,0 +1,35 @@
+title: UAC Bypass via Auto-Elevated Binary
+id: 0cad635d-ac32-4e3b-a0c9-4d79a728e719
+status: stable
+description: Detects shells spawned by auto-elevating Windows binaries that are commonly hijacked to bypass UAC (fodhelper, computerdefaults, sdclt, slui, wsreset).
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.privilege-escalation
+  - attack.defense-evasion
+  - attack.t1548.002
+detection:
+  selection_parent:
+    ParentImage|endswith:
+      - '\fodhelper.exe'
+      - '\computerdefaults.exe'
+      - '\sdclt.exe'
+      - '\slui.exe'
+      - '\wsreset.exe'
+      - '\changepk.exe'
+  selection_child:
+    Image|endswith:
+      - '\cmd.exe'
+      - '\powershell.exe'
+      - '\pwsh.exe'
+      - '\mshta.exe'
+      - '\wscript.exe'
+      - '\cscript.exe'
+      - '\rundll32.exe'
+  condition: all of selection_*
+falsepositives:
+  - None known
+level: high

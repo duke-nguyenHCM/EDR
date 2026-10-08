@@ -1,0 +1,26 @@
+title: Mshta Executing Remote or Inline Script
+id: 1cffb94d-0441-4e2c-9903-1f4729b4e850
+status: stable
+description: Detects mshta.exe executing a remote HTA or inline JavaScript/VBScript, a common initial access and defense evasion technique.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.defense-evasion
+  - attack.t1218.005
+detection:
+  selection_img:
+    - Image|endswith: '\mshta.exe'
+    - OriginalFileName: 'MSHTA.EXE'
+  selection_cli:
+    CommandLine|contains:
+      - 'http://'
+      - 'https://'
+      - 'javascript:'
+      - 'vbscript:'
+  condition: all of selection_*
+falsepositives:
+  - Very old intranet applications
+level: high

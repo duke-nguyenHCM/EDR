@@ -1,0 +1,24 @@
+title: LSASS Memory Dump via Comsvcs MiniDump
+id: 2df24417-9497-4fbb-b00d-a38b8c710091
+status: stable
+description: Detects the use of the comsvcs.dll MiniDump export through rundll32 to dump process memory, typically LSASS for credential theft.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.credential-access
+  - attack.t1003.001
+detection:
+  selection_comsvcs:
+    CommandLine|contains: 'comsvcs'
+  selection_export:
+    CommandLine|contains:
+      - 'MiniDump'
+      - '#24'
+      - '#+24'
+  condition: all of selection_*
+falsepositives:
+  - None known
+level: critical

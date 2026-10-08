@@ -1,0 +1,27 @@
+title: User Added to Local Administrators
+id: 6c321dd4-f346-4162-83a2-fd73fe673da5
+status: stable
+description: Detects adding an account to the local Administrators group.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.persistence
+  - attack.privilege-escalation
+  - attack.t1098
+detection:
+  selection_img:
+    Image|endswith:
+      - '\net.exe'
+      - '\net1.exe'
+  selection_cli:
+    CommandLine|contains|all:
+      - 'localgroup'
+      - 'administrators'
+      - '/add'
+  condition: all of selection_*
+falsepositives:
+  - IT administration (verify the account and operator)
+level: high

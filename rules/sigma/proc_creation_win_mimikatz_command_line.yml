@@ -1,0 +1,28 @@
+title: Mimikatz Command Line
+id: ed91f37d-5e1d-4522-a58c-ea112a705d5e
+status: stable
+description: Detects well-known Mimikatz module commands on the command line.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.credential-access
+  - attack.t1003
+  - attack.t1558
+detection:
+  selection:
+    CommandLine|contains:
+      - 'sekurlsa::'
+      - 'lsadump::'
+      - 'kerberos::golden'
+      - 'kerberos::ptt'
+      - 'privilege::debug'
+      - 'crypto::capi'
+      - 'dpapi::masterkey'
+      - 'token::elevate'
+  condition: selection
+falsepositives:
+  - Authorized penetration tests
+level: critical

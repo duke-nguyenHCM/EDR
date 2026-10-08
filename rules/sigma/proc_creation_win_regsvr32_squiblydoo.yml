@@ -1,0 +1,27 @@
+title: Regsvr32 Remote Scriptlet (Squiblydoo)
+id: 2ca7696b-d787-4acc-a949-be2582a9c6f1
+status: stable
+description: Detects regsvr32.exe loading a remote COM scriptlet through scrobj.dll to bypass application control.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.defense-evasion
+  - attack.t1218.010
+detection:
+  selection_img:
+    - Image|endswith: '\regsvr32.exe'
+    - OriginalFileName: 'REGSVR32.EXE'
+  selection_scrobj:
+    CommandLine|contains: 'scrobj'
+  selection_remote:
+    CommandLine|windash|contains:
+      - ' /i:http'
+      - ' /i:ftp'
+      - ' /u /i:'
+  condition: selection_img and (selection_scrobj or selection_remote)
+falsepositives:
+  - Unknown
+level: high

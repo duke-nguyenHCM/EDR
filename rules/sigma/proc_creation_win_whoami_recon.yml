@@ -1,0 +1,25 @@
+title: Whoami Privilege Discovery
+id: deeb32a5-5d6d-4092-b7d1-a26d7390cfc7
+status: stable
+description: Detects whoami used to enumerate privileges and groups, common right after initial access.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.discovery
+  - attack.t1033
+detection:
+  selection_img:
+    - Image|endswith: '\whoami.exe'
+    - OriginalFileName: 'whoami.exe'
+  selection_cli:
+    CommandLine|windash|contains:
+      - ' /all'
+      - ' /priv'
+      - ' /groups'
+  condition: all of selection_*
+falsepositives:
+  - Administrators and support scripts
+level: low

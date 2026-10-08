@@ -1,0 +1,10 @@
+* text=auto
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.inf text eol=crlf
+*.rc text eol=crlf
+*.vcxproj text eol=crlf
+*.wxs text eol=crlf
+*.ico binary
+*.bmp binary
+*.png binary

@@ -1,0 +1,24 @@
+title: Procdump Dumping LSASS
+id: 82ad34bd-55fa-405a-83a2-f7d92b85ffe5
+status: stable
+description: Detects procdump (or a renamed copy) creating a full memory dump of LSASS.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.credential-access
+  - attack.t1003.001
+detection:
+  selection_flag:
+    CommandLine|windash|contains:
+      - ' -ma '
+      - ' -mm '
+      - ' -mp '
+  selection_target:
+    CommandLine|contains: ' lsass'
+  condition: all of selection_*
+falsepositives:
+  - Microsoft support troubleshooting sessions
+level: high

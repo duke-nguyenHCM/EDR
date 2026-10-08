@@ -1,0 +1,23 @@
+title: AMSI Bypass Attempt in Command Line
+id: 800e678a-cf2e-4e38-b65c-21d43892db2e
+status: stable
+description: Detects well-known AMSI bypass strings in command lines, used to blind script scanning before running malicious PowerShell.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.defense-evasion
+  - attack.t1562.001
+detection:
+  selection:
+    CommandLine|contains:
+      - 'AmsiUtils'
+      - 'amsiInitFailed'
+      - 'AmsiScanBuffer'
+      - 'amsiContext'
+  condition: selection
+falsepositives:
+  - Security research
+level: high

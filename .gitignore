@@ -1,0 +1,10 @@
+# build outputs
+/out/
+/build*/
+/.vcpkg-cache/
+/vcpkg_installed/
+installer/Rules.wxs
+*.user
+.vs/
+*.aps
+__pycache__/

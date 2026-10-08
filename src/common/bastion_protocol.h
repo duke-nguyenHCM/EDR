@@ -1,0 +1,196 @@
+/*
+ * Bastion Endpoint Security
+ * Kernel <-> user-mode protocol shared by BastionDrv.sys and BastionAgent.exe.
+ *
+ * Transport: Filter Manager communication port (FltCreateCommunicationPort /
+ * FilterConnectCommunicationPort).
+ *   - driver -> agent : event messages (FltSendMessage, no reply)
+ *   - agent  -> driver: commands (FilterSendMessage, synchronous reply)
+ *
+ * All structures are fixed-layout, 8-byte packed and contain only plain
+ * integer types so that the same header compiles in kernel and user mode.
+ * Variable-length strings follow the fixed part and are addressed by
+ * (offset from the start of the structure, length in bytes). Strings are
+ * UTF-16LE and are NOT null terminated.
+ */
+#pragma once
+
+#define BST_PORT_NAME               L"\\BastionPort"
+#define BST_DRIVER_SERVICE_NAME     L"BastionDrv"
+#define BST_DRIVER_ALTITUDE         L"328919"
+#define BST_PROTOCOL_VERSION        4u
+#define BST_DRIVER_VERSION          0x00010000u /* 1.0 */
+
+/* Largest message the driver will ever send (fixed part + strings). */
+#define BST_MAX_MESSAGE_SIZE        (64u * 1024u)
+
+/* String caps applied by the driver (in characters). */
+#define BST_MAX_IMAGE_CHARS         1024u
+#define BST_MAX_CMDLINE_CHARS       8192u
+#define BST_MAX_SID_BYTES           68u
+
+/* Protection flags (BST_CMD_SET_PROTECTION, registry value TamperProtection). */
+#define BST_PROTECT_PROCESS         0x00000001u /* strip dangerous handle rights   */
+#define BST_PROTECT_FILES           0x00000002u /* block writes to product files   */
+#define BST_PROTECT_REGISTRY        0x00000004u /* block writes to product keys    */
+#define BST_PROTECT_ALL             (BST_PROTECT_PROCESS | BST_PROTECT_FILES | BST_PROTECT_REGISTRY)
+
+/* ------------------------------------------------------------------ */
+/* Events: driver -> agent                                             */
+/* ------------------------------------------------------------------ */
+
+typedef enum _BST_EVENT_TYPE {
+    BstEventProcessCreate = 1,
+    BstEventProcessExit   = 2,
+    BstEventTamper        = 3,
+} BST_EVENT_TYPE;
+
+typedef enum _BST_TAMPER_KIND {
+    BstTamperProcessOpen  = 1,  /* someone requested terminate/inject rights on a protected process */
+    BstTamperThreadOpen   = 2,  /* same, for a thread of a protected process */
+    BstTamperFile         = 3,  /* write/delete/rename of a protected file was blocked */
+    BstTamperRegistry     = 4,  /* write/delete of a protected registry key was blocked */
+    BstTamperUnload       = 5,  /* attempt to unload/detach the filter was refused */
+} BST_TAMPER_KIND;
+
+#pragma pack(push, 8)
+
+typedef struct _BST_EVENT_HEADER {
+    unsigned int        Size;       /* total size of the event incl. this header */
+    unsigned int        Type;       /* BST_EVENT_TYPE */
+    unsigned long long  Sequence;   /* monotonically increasing per driver load */
+    long long           Timestamp;  /* UTC FILETIME when the event was generated */
+} BST_EVENT_HEADER;
+
+typedef struct _BST_PROCESS_CREATE_EVENT {
+    BST_EVENT_HEADER    Header;
+    unsigned int        ProcessId;
+    unsigned int        ParentProcessId;   /* may be spoofed via PROC_THREAD_ATTRIBUTE_PARENT_PROCESS */
+    unsigned int        CreatorProcessId;  /* real creator (cannot be spoofed) */
+    unsigned int        CreatorThreadId;
+    unsigned int        SessionId;
+    unsigned int        IntegrityRid;      /* SECURITY_MANDATORY_*_RID, 0xFFFFFFFF if unknown */
+    unsigned int        Flags;             /* BST_PROC_FLAG_* */
+    unsigned int        Reserved;
+    long long           CreateTime;        /* FILETIME, used with ProcessId as a unique key */
+    unsigned long long  LogonId;           /* token AuthenticationId (LUID) */
+    unsigned int        ImageOffset;       /* NT path, e.g. \Device\HarddiskVolume3\Windows\System32\cmd.exe */
+    unsigned int        ImageLength;
+    unsigned int        CommandLineOffset;
+    unsigned int        CommandLineLength;
+    unsigned int        ParentImageOffset; /* NT path of ParentProcessId image */
+    unsigned int        ParentImageLength;
+    unsigned int        UserSidOffset;     /* binary SID */
+    unsigned int        UserSidLength;
+} BST_PROCESS_CREATE_EVENT;
+
+#define BST_PROC_FLAG_CMDLINE_TRUNCATED  0x00000001u
+#define BST_PROC_FLAG_IMAGE_TRUNCATED    0x00000002u
+#define BST_PROC_FLAG_ELEVATED           0x00000004u
+#define BST_PROC_FLAG_PROTECTED_AGENT    0x00000008u /* new process is a trusted agent instance */
+#define BST_PROC_FLAG_VERDICT_REQUESTED  0x00000010u /* driver waits for a BST_VERDICT_REPLY */
+#define BST_PROC_FLAG_VERDICT_TIMEOUT    0x00000020u /* a verdict was requested but not applied */
+
+typedef struct _BST_PROCESS_EXIT_EVENT {
+    BST_EVENT_HEADER    Header;
+    unsigned int        ProcessId;
+    unsigned int        Reserved;
+    long long           CreateTime;
+} BST_PROCESS_EXIT_EVENT;
+
+typedef struct _BST_TAMPER_EVENT {
+    BST_EVENT_HEADER    Header;
+    unsigned int        Kind;            /* BST_TAMPER_KIND */
+    unsigned int        SourceProcessId; /* process that attempted the operation */
+    unsigned int        TargetProcessId; /* for process/thread kinds */
+    unsigned int        DesiredAccess;   /* original requested access */
+    unsigned int        TargetOffset;    /* file or registry path (may be empty) */
+    unsigned int        TargetLength;
+} BST_TAMPER_EVENT;
+
+/* ------------------------------------------------------------------ */
+/* Commands: agent -> driver                                           */
+/* ------------------------------------------------------------------ */
+
+typedef enum _BST_COMMAND_CODE {
+    BstCmdHello          = 1, /* in: BST_CMD_HELLO,          out: BST_HELLO_REPLY */
+    BstCmdSetProtection  = 2, /* in: BST_CMD_SET_PROTECTION, out: none */
+    BstCmdKillProcess    = 3, /* in: BST_CMD_KILL_PROCESS,   out: none */
+    BstCmdProtectProcess = 4, /* in: BST_CMD_PROTECT_PROCESS,out: none */
+    BstCmdGetStats       = 5, /* in: BST_COMMAND_HEADER,     out: BST_DRIVER_STATS */
+    BstCmdSetVerdictMode = 6, /* in: BST_CMD_SET_VERDICT_MODE, out: none */
+} BST_COMMAND_CODE;
+
+typedef struct _BST_COMMAND_HEADER {
+    unsigned int        Command;   /* BST_COMMAND_CODE */
+    unsigned int        Size;      /* size of the full command structure */
+} BST_COMMAND_HEADER;
+
+typedef struct _BST_CMD_HELLO {
+    BST_COMMAND_HEADER  Header;
+    unsigned int        ProtocolVersion;
+    unsigned int        Reserved;
+} BST_CMD_HELLO;
+
+typedef struct _BST_HELLO_REPLY {
+    unsigned int        DriverVersion;
+    unsigned int        ProtocolVersion;
+    unsigned int        ProtectionFlags;
+    unsigned int        Capabilities;   /* BST_CAP_* */
+} BST_HELLO_REPLY;
+
+#define BST_CAP_PROCESS_NOTIFY   0x00000001u
+#define BST_CAP_OB_CALLBACKS     0x00000002u
+#define BST_CAP_REGISTRY_FILTER  0x00000004u
+#define BST_CAP_FILE_FILTER      0x00000008u
+
+typedef struct _BST_CMD_SET_PROTECTION {
+    BST_COMMAND_HEADER  Header;
+    unsigned int        Flags;      /* BST_PROTECT_* */
+    unsigned int        Persist;    /* non-zero: also store in the driver Parameters key */
+} BST_CMD_SET_PROTECTION;
+
+typedef struct _BST_CMD_KILL_PROCESS {
+    BST_COMMAND_HEADER  Header;
+    unsigned int        ProcessId;
+    unsigned int        ExitCode;
+} BST_CMD_KILL_PROCESS;
+
+typedef struct _BST_CMD_PROTECT_PROCESS {
+    BST_COMMAND_HEADER  Header;
+    unsigned int        ProcessId;
+    unsigned int        Protect;    /* non-zero add, zero remove */
+} BST_CMD_PROTECT_PROCESS;
+
+/* Synchronous process-creation verdicts (Protect mode). When enabled the
+ * driver sends process-create events with a reply buffer and blocks the new
+ * process (STATUS_ACCESS_DENIED) if the agent answers BST_VERDICT_BLOCK.
+ * After 3 consecutive timeouts verdicts are suspended for 30 seconds. */
+typedef struct _BST_CMD_SET_VERDICT_MODE {
+    BST_COMMAND_HEADER  Header;
+    unsigned int        Enabled;
+    unsigned int        TimeoutMs;  /* 50..5000, default 1000 */
+} BST_CMD_SET_VERDICT_MODE;
+
+#define BST_VERDICT_ALLOW 0u
+#define BST_VERDICT_BLOCK 1u
+
+typedef struct _BST_VERDICT_REPLY {
+    unsigned int        Verdict;    /* BST_VERDICT_* */
+    unsigned int        Reserved;
+} BST_VERDICT_REPLY;
+
+typedef struct _BST_DRIVER_STATS {
+    unsigned long long  EventsQueued;
+    unsigned long long  EventsSent;
+    unsigned long long  EventsDropped;
+    unsigned long long  TamperBlocked;
+    unsigned long long  ProcessesBlocked;
+    unsigned long long  VerdictTimeouts;
+    unsigned int        QueueDepth;
+    unsigned int        ProtectionFlags;
+    unsigned int        Capabilities;
+    unsigned int        ProtectedProcessCount;
+} BST_DRIVER_STATS;
+
+#pragma pack(pop)

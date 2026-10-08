@@ -1,0 +1,36 @@
+title: Signed Binary Proxy Execution (InstallUtil, Odbcconf, Cmstp)
+id: cbecfc90-778c-420e-a280-55a1389e3e6a
+status: stable
+description: Detects Microsoft-signed utilities abused to execute attacker controlled code and bypass application control.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.defense-evasion
+  - attack.t1218
+detection:
+  selection_installutil:
+    Image|endswith: '\InstallUtil.exe'
+    CommandLine|windash|contains:
+      - ' /u '
+      - ' /logfile= '
+  selection_odbcconf:
+    Image|endswith: '\odbcconf.exe'
+    CommandLine|windash|contains:
+      - ' /a '
+      - ' -f '
+    CommandLine|contains:
+      - 'regsvr'
+      - '.rsp'
+  selection_cmstp:
+    Image|endswith: '\cmstp.exe'
+    CommandLine|windash|contains:
+      - ' /s '
+      - ' /ni '
+    CommandLine|contains: '.inf'
+  condition: 1 of selection_*
+falsepositives:
+  - Software deployment of .NET services with InstallUtil /u
+level: medium

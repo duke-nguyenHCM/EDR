@@ -1,0 +1,28 @@
+title: Bitsadmin Download
+id: 205d40ff-007b-4d68-a19c-496dc7f69e6d
+status: stable
+description: Detects bitsadmin.exe used to transfer files from a remote location.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.defense-evasion
+  - attack.persistence
+  - attack.t1197
+  - attack.t1105
+detection:
+  selection_img:
+    - Image|endswith: '\bitsadmin.exe'
+    - OriginalFileName: 'bitsadmin.exe'
+  selection_cli:
+    CommandLine|contains: '/transfer'
+  selection_url:
+    CommandLine|contains:
+      - 'http://'
+      - 'https://'
+  condition: all of selection_*
+falsepositives:
+  - Legacy software update scripts
+level: medium

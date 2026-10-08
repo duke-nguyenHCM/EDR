@@ -1,0 +1,37 @@
+title: Hidden PowerShell with Execution Policy Bypass
+id: e4f25ad5-7914-4ab3-a539-f36411957362
+status: stable
+description: Detects PowerShell started hidden, without profile and with execution policy bypass, a combination typical for malware droppers.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.execution
+  - attack.t1059.001
+  - attack.defense-evasion
+  - attack.t1564.003
+detection:
+  selection_img:
+    - Image|endswith:
+        - '\powershell.exe'
+        - '\pwsh.exe'
+    - OriginalFileName: 'PowerShell.EXE'
+  selection_hidden:
+    CommandLine|windash|contains:
+      - ' -w hidden'
+      - ' -window hidden'
+      - ' -windowstyle hidden'
+      - ' -w 1 '
+  selection_bypass:
+    CommandLine|windash|contains:
+      - ' -ep bypass'
+      - ' -exec bypass'
+      - ' -executionpolicy bypass'
+      - ' -nop '
+      - ' -noprofile '
+  condition: all of selection_*
+falsepositives:
+  - Management agents running background scripts
+level: medium

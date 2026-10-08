@@ -1,0 +1,22 @@
+title: Netsh Port Forwarding Added
+id: 4e2f2c6a-1f92-44e0-ba78-345f49565648
+status: stable
+description: Detects netsh portproxy rules, used to tunnel traffic for lateral movement or RDP exposure.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.command-and-control
+  - attack.t1090
+detection:
+  selection:
+    Image|endswith: '\netsh.exe'
+    CommandLine|contains|all:
+      - 'portproxy'
+      - 'add'
+  condition: selection
+falsepositives:
+  - Network administrators
+level: medium

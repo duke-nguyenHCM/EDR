@@ -1,0 +1,25 @@
+title: WMIC Process Call Create
+id: 53bee2a8-0057-4bba-b879-9b47a8c43dfb
+status: stable
+description: Detects process creation through WMIC, used for lateral movement and to break process lineage.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.execution
+  - attack.t1047
+detection:
+  selection_img:
+    - Image|endswith: '\wmic.exe'
+    - OriginalFileName: 'wmic.exe'
+  selection_cli:
+    CommandLine|contains|all:
+      - 'process'
+      - 'call'
+      - 'create'
+  condition: all of selection_*
+falsepositives:
+  - Remote administration scripts
+level: medium

@@ -1,0 +1,19 @@
+title: Bastion EDR Test Command
+id: 24016934-b134-4c4e-bfab-25fe351627f4
+status: test
+description: Harmless test trigger used to verify detection and automatic response. Run 'cmd /c echo BASTION-EDR-TEST-7c1f & pause' to raise a critical alert and have the process killed in Protect mode.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.execution
+  - bastion.test
+detection:
+  selection:
+    CommandLine|contains: 'BASTION-EDR-TEST-7c1f'
+  condition: selection
+falsepositives:
+  - None (test rule)
+level: critical

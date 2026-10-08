@@ -1,0 +1,33 @@
+title: PowerShell Download Cradle
+id: 41cc2654-2144-4b9d-a91f-0675d7a010b5
+status: stable
+description: Detects PowerShell command lines that download content from the internet and execute it in memory (download cradle).
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.execution
+  - attack.t1059.001
+  - attack.command-and-control
+  - attack.t1105
+detection:
+  selection_download:
+    CommandLine|contains:
+      - '.DownloadString('
+      - '.DownloadData('
+      - 'Net.WebClient'
+      - 'Invoke-WebRequest'
+      - 'Invoke-RestMethod'
+      - 'iwr '
+      - 'irm '
+  selection_exec:
+    CommandLine|contains:
+      - 'IEX'
+      - 'Invoke-Expression'
+      - '.Invoke('
+  condition: all of selection_*
+falsepositives:
+  - Administrative bootstrap scripts (e.g. package manager installers)
+level: high

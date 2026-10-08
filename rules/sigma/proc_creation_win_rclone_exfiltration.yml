@@ -1,0 +1,36 @@
+title: Rclone Data Exfiltration
+id: dae5bdcb-4a1c-4ed6-a1cb-7c05fbbf3494
+status: stable
+description: Detects rclone (including renamed copies) copying data to cloud storage, frequently used by ransomware operators for exfiltration.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.exfiltration
+  - attack.t1567.002
+detection:
+  selection_img:
+    - Image|endswith: '\rclone.exe'
+    - Description: 'Rsync for cloud storage'
+    - CommandLine|contains|all:
+        - ' --config '
+        - ' --no-check-certificate '
+  selection_cli:
+    CommandLine|contains:
+      - ' copy '
+      - ' sync '
+      - ' move '
+  selection_remote:
+    CommandLine|contains:
+      - 'mega'
+      - 'ftp'
+      - 'pcloud'
+      - 'dropbox'
+      - '--transfers'
+      - 'remote:'
+  condition: all of selection_*
+falsepositives:
+  - Approved backup jobs using rclone
+level: high

@@ -1,0 +1,32 @@
+title: Certutil Used to Download Files
+id: 98e79325-506d-4a58-8997-058b9347b933
+status: stable
+description: Detects certutil.exe abused to download a file from a remote URL (LOLBin).
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.command-and-control
+  - attack.t1105
+  - attack.defense-evasion
+  - attack.t1218
+detection:
+  selection_img:
+    - Image|endswith: '\certutil.exe'
+    - OriginalFileName: 'CertUtil.exe'
+  selection_flag:
+    CommandLine|windash|contains:
+      - ' -urlcache '
+      - ' -verifyctl '
+      - ' -URL '
+  selection_url:
+    CommandLine|contains:
+      - 'http://'
+      - 'https://'
+      - 'ftp://'
+  condition: all of selection_*
+falsepositives:
+  - Rare legitimate use by administrators
+level: high

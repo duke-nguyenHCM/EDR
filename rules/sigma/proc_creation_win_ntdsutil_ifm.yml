@@ -1,0 +1,25 @@
+title: NTDS.dit Extraction with Ntdsutil
+id: 94d421ab-916e-4600-9bba-1f604a5ba2ec
+status: stable
+description: Detects ntdsutil creating an Install From Media snapshot, which exposes the Active Directory database.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.credential-access
+  - attack.t1003.003
+detection:
+  selection_img:
+    - Image|endswith: '\ntdsutil.exe'
+    - OriginalFileName: 'ntdsutil.exe'
+  selection_cli:
+    CommandLine|contains:
+      - 'ifm'
+      - 'ac i ntds'
+      - 'activate instance ntds'
+  condition: all of selection_*
+falsepositives:
+  - Domain controller promotion from media
+level: high

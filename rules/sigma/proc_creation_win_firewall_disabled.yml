@@ -1,0 +1,30 @@
+title: Windows Firewall Disabled via Netsh
+id: 5f44d35e-2f2a-4aa8-85c3-9fca3b2f8ba0
+status: stable
+description: Detects netsh.exe turning off the Windows firewall.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.defense-evasion
+  - attack.t1562.004
+detection:
+  selection_img:
+    - Image|endswith: '\netsh.exe'
+    - OriginalFileName: 'netsh.exe'
+  selection_new:
+    CommandLine|contains|all:
+      - 'advfirewall'
+      - 'state'
+      - 'off'
+  selection_legacy:
+    CommandLine|contains|all:
+      - 'firewall'
+      - 'opmode'
+      - 'disable'
+  condition: selection_img and (selection_new or selection_legacy)
+falsepositives:
+  - Lab environments
+level: medium

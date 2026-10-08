@@ -1,0 +1,40 @@
+title: Web Server Spawning Shell (Webshell)
+id: b079f5ae-92cf-434a-a8d8-0700f2dcdc9b
+status: stable
+description: Detects web server worker processes spawning command shells or recon tools, a strong indicator of a webshell.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.persistence
+  - attack.t1505.003
+  - attack.initial-access
+  - attack.t1190
+detection:
+  selection_parent:
+    ParentImage|endswith:
+      - '\w3wp.exe'
+      - '\httpd.exe'
+      - '\nginx.exe'
+      - '\php-cgi.exe'
+      - '\tomcat.exe'
+      - '\tomcat9.exe'
+      - '\UMWorkerProcess.exe'
+  selection_child:
+    Image|endswith:
+      - '\cmd.exe'
+      - '\powershell.exe'
+      - '\pwsh.exe'
+      - '\whoami.exe'
+      - '\net.exe'
+      - '\net1.exe'
+      - '\certutil.exe'
+      - '\bitsadmin.exe'
+      - '\nltest.exe'
+      - '\systeminfo.exe'
+  condition: all of selection_*
+falsepositives:
+  - Web applications that legitimately invoke shell commands (rare)
+level: high

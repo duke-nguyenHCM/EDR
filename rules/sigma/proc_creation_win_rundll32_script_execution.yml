@@ -1,0 +1,25 @@
+title: Rundll32 Script Execution
+id: fa8bfa09-6cbc-4a87-a75b-338487217008
+status: stable
+description: Detects rundll32.exe executing JavaScript or HTML applications through mshtml.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.defense-evasion
+  - attack.t1218.011
+detection:
+  selection_img:
+    - Image|endswith: '\rundll32.exe'
+    - OriginalFileName: 'RUNDLL32.EXE'
+  selection_cli:
+    CommandLine|contains:
+      - 'javascript:'
+      - 'RunHTMLApplication'
+      - 'mshtml,'
+  condition: all of selection_*
+falsepositives:
+  - Unknown
+level: high

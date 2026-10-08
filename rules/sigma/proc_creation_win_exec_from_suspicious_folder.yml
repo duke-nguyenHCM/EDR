@@ -1,0 +1,27 @@
+title: Execution from Suspicious Folder
+id: 2678c992-e60f-4a00-840d-c9115a72762d
+status: stable
+description: Detects executables started from folders that legitimate software rarely uses but malware favors.
+author: Bastion Security
+date: 2026-10-08
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.defense-evasion
+  - attack.t1036.005
+detection:
+  selection:
+    Image|contains:
+      - '\Users\Public\'
+      - '\PerfLogs\'
+      - '\$Recycle.Bin\'
+      - '\Windows\Fonts\'
+      - '\Windows\debug\'
+      - '\Windows\Tasks\'
+      - '\Windows\System32\Tasks\'
+      - '\Windows\addins\'
+  condition: selection
+falsepositives:
+  - Poorly packaged legacy software
+level: medium
