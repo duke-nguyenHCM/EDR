@@ -67,6 +67,15 @@ function Wait-Until([scriptblock]$condition, [int]$seconds) {
     return $false
 }
 
+# Tamper alerts recorded so far (alerts.jsonl), printed with their details.
+function Get-TamperAlerts {
+    $file = Join-Path $DataDir "Logs\alerts.jsonl"
+    if (-not (Test-Path $file)) { return @() }
+    $lines = @(Get-Content $file | Where-Object { $_ -match '"engine":"tamper"' })
+    foreach ($l in $lines) { Write-Host "  tamper alert: $l" -ForegroundColor Yellow }
+    return $lines
+}
+
 function Save-Logs {
     if (Test-Path "$DataDir\Logs") { Copy-Item "$DataDir\Logs\*" $LogDir -Force -ErrorAction SilentlyContinue }
 }
@@ -161,6 +170,10 @@ level: medium
     $policy = Invoke-Ctl policy get
     Check "tamper protection still on" ($policy -match '"tamperProtection":\s*true')
 
+    # Normal administration (install, CLI, rule import, scans) must not look like tampering.
+    $tamper = @(Get-TamperAlerts)
+    Check "no tamper alerts during normal operation" ($tamper.Count -eq 0) "$($tamper.Count) alert(s)"
+
     # ------------------------------------------------------------------ console
     try {
         $console = Start-Process (Join-Path $InstallDir "BastionConsole.exe") -PassThru
@@ -206,6 +219,10 @@ level: medium
     $script:failures++
 } finally {
     Save-Logs
+    if (Test-Path "$LogDir\agent.log") {
+        Write-Host "==> agent.log (tail)" -ForegroundColor Cyan
+        Get-Content "$LogDir\agent.log" -Tail 80 | ForEach-Object { Write-Host "  $_" }
+    }
 }
 
 if ($script:failures -gt 0) {
@@ -213,3 +230,4 @@ if ($script:failures -gt 0) {
     exit 1
 }
 Write-Host "All smoke tests passed." -ForegroundColor Green
+exit 0   # do not leak the exit code of the last native command

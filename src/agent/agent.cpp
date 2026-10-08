@@ -189,12 +189,23 @@ bool Agent::AcceptsStop() const {
 }
 
 void Agent::ConfigureServiceRecovery() {
-    // Restart the agent automatically if it ever crashes. Succeeds on first
-    // start (before tamper protection locks the service key) and is a no-op later.
+    // Restart the agent automatically if it ever crashes. Configured once, on
+    // the first start after installation: later the service key is
+    // tamper-protected from boot on, and the SCM's write would be blocked
+    // (and reported as a tamper attempt).
     SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
     if (!scm) return;
-    SC_HANDLE svc = OpenServiceW(scm, kServiceName, SERVICE_CHANGE_CONFIG | SERVICE_START);
+    SC_HANDLE svc = OpenServiceW(scm, kServiceName, SERVICE_CHANGE_CONFIG | SERVICE_QUERY_CONFIG | SERVICE_START);
     if (svc) {
+        DWORD needed = 0;
+        QueryServiceConfig2W(svc, SERVICE_CONFIG_FAILURE_ACTIONS, nullptr, 0, &needed);
+        std::vector<BYTE> current(needed);
+        if (needed && QueryServiceConfig2W(svc, SERVICE_CONFIG_FAILURE_ACTIONS, current.data(), needed, &needed) &&
+            reinterpret_cast<const SERVICE_FAILURE_ACTIONSW*>(current.data())->cActions > 0) {
+            CloseServiceHandle(svc);
+            CloseServiceHandle(scm);
+            return;  // already configured
+        }
         SC_ACTION actions[3] = {{SC_ACTION_RESTART, 5000}, {SC_ACTION_RESTART, 5000}, {SC_ACTION_RESTART, 30000}};
         SERVICE_FAILURE_ACTIONSW fa{};
         fa.dwResetPeriod = 24 * 60 * 60;
