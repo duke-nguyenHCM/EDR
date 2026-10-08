@@ -105,9 +105,12 @@
       <Component Id="KernelDriver" Directory="DriversFolder">
         <File Id="BastionDrvSys" Source="$(var.DriverDir)\BastionDrv.sys" KeyPath="yes" />
       </Component>
-      <Component Id="DriverPackage" Directory="DriverPackageFolder">
+      <!-- Reference copy of the driver package (INF + SYS) for manual servicing. -->
+      <Component Id="DriverPackageInf" Directory="DriverPackageFolder">
         <File Id="BastionDrvInf" Source="$(var.DriverDir)\BastionDrv.inf" KeyPath="yes" />
-        <File Id="BastionDrvSysCopy" Source="$(var.DriverDir)\BastionDrv.sys" Name="BastionDrv.sys" />
+      </Component>
+      <Component Id="DriverPackageSys" Directory="DriverPackageFolder">
+        <File Id="BastionDrvSysCopy" Source="$(var.DriverDir)\BastionDrv.sys" Name="BastionDrv.sys" KeyPath="yes" />
       </Component>
     </ComponentGroup>
 
