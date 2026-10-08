@@ -107,6 +107,8 @@ public:
 private:
     static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
     LRESULT HandleMessage(UINT msg, WPARAM wp, LPARAM lp);
+    LRESULT HandleMessageUnsafe(UINT msg, WPARAM wp, LPARAM lp);
+    void ReportError(const char* where, const std::exception& e);
     void Render();
     void PaintSidebar(UI& ui, Rect r);
     void PaintHeader(UI& ui, Rect r);

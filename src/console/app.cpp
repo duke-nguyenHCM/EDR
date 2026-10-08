@@ -28,6 +28,7 @@ constexpr wchar_t kWindowClass[] = L"BastionConsoleWindow";
 
 struct ResultMsg {
     uint64_t id;
+    std::string cmd;
     bool ok;
     json data;
     std::string error;
@@ -296,7 +297,7 @@ void App::WorkerLoop() {
                 }
                 for (auto& w : failed)
                     PostMessageW(hwnd_, WM_APP_RESULT, 0,
-                                 reinterpret_cast<LPARAM>(new ResultMsg{w.id, false, json(), err}));
+                                 reinterpret_cast<LPARAM>(new ResultMsg{w.id, w.cmd, false, json(), err}));
                 std::unique_lock<std::mutex> lock(workMu_);
                 workCv_.wait_for(lock, std::chrono::seconds(3), [&] { return stop_.load(); });
                 continue;
@@ -314,7 +315,8 @@ void App::WorkerLoop() {
         json data;
         std::string err;
         bool ok = client_.Call(w.cmd, w.args, data, &err, 120000);
-        PostMessageW(hwnd_, WM_APP_RESULT, 0, reinterpret_cast<LPARAM>(new ResultMsg{w.id, ok, std::move(data), err}));
+        PostMessageW(hwnd_, WM_APP_RESULT, 0,
+                     reinterpret_cast<LPARAM>(new ResultMsg{w.id, w.cmd, ok, std::move(data), err}));
     }
 }
 
@@ -745,7 +747,34 @@ LRESULT CALLBACK App::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return self->HandleMessage(msg, wp, lp);
 }
 
+void App::ReportError(const char* where, const std::exception& e) {
+    std::string line = std::string("BastionConsole: ") + where + ": " + e.what() + "\n";
+    OutputDebugStringA(line.c_str());
+    wchar_t temp[MAX_PATH];
+    if (GetTempPathW(MAX_PATH, temp)) {
+        win::Handle f(CreateFileW(win::JoinPath(temp, L"BastionConsole.log").c_str(), FILE_APPEND_DATA, FILE_SHARE_READ,
+                                  nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+        DWORD written = 0;
+        if (f) WriteFile(f.Get(), line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
+    }
+    Toast(L"Internal error (" + text::Widen(where) + L"): " + text::Widen(e.what()), ToastKind::Error);
+}
+
 LRESULT App::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
+    // Unexpected data must never take the console down.
+    try {
+        return HandleMessageUnsafe(msg, wp, lp);
+    } catch (const std::exception& e) {
+        ReportError(msg == WM_PAINT ? "render" : "message", e);
+        if (msg == WM_PAINT) {
+            ValidateRect(hwnd_, nullptr);
+            if (gfx_) gfx_->AbortFrame();
+        }
+        return 0;
+    }
+}
+
+LRESULT App::HandleMessageUnsafe(UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_CREATE:
             gfx_ = std::make_unique<Gfx>();
@@ -863,14 +892,22 @@ LRESULT App::HandleMessage(UINT msg, WPARAM wp, LPARAM lp) {
             if (it != callbacks_.end()) {
                 ResultCallback cb = std::move(it->second);
                 callbacks_.erase(it);
-                cb(r->ok, r->data, r->error);
+                try {
+                    cb(r->ok, r->data, r->error);
+                } catch (const std::exception& e) {
+                    ReportError(("result of " + r->cmd).c_str(), e);
+                }
             }
             Invalidate();
             return 0;
         }
         case WM_APP_EVENT: {
             std::unique_ptr<EventMsg> e(reinterpret_cast<EventMsg*>(lp));
-            OnAgentEvent(e->topic, e->data);
+            try {
+                OnAgentEvent(e->topic, e->data);
+            } catch (const std::exception& ex) {
+                ReportError(("event " + e->topic).c_str(), ex);
+            }
             return 0;
         }
         case WM_APP_CONNECTION:

@@ -71,6 +71,7 @@ public:
 
     bool Begin();
     void End();
+    void AbortFrame();  // ends a frame interrupted by an exception
 
     ID2D1RenderTarget* Target() { return rt_; }
     ID2D1Factory* Factory() { return factory_; }
@@ -105,6 +106,8 @@ private:
     IDWriteFactory* dwrite_ = nullptr;
     ID2D1HwndRenderTarget* rt_ = nullptr;
     ID2D1SolidColorBrush* brush_ = nullptr;
+    int clipDepth_ = 0;
+    bool inFrame_ = false;
     struct FormatEntry {
         IDWriteTextFormat* format = nullptr;
         IDWriteInlineObject* ellipsis = nullptr;

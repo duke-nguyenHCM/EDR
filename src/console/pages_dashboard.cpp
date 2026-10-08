@@ -115,7 +115,7 @@ private:
         Rect shield{r.x + 24, r.y + 28, 64, 64};
         ui.g.FillRound(shield, 16, soft);
         ui.g.Icon(prot && protect ? icon::kShield : icon::kWarning, shield, color, 28);
-        float textW = std::min(380.0f, r.w * 0.38f);
+        float textW = std::min(330.0f, r.w * 0.30f);
         ui.g.Text(title, Rect{shield.Right() + 18, r.y + 30, textW, 28}, theme::kText, 18.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
         TextStyle ts;
         ts.size = 12.5f;
@@ -132,8 +132,9 @@ private:
         std::wstring sched = L"Off";
         if (policy.value("scheduledScan", false)) {
             wchar_t buf[48];
-            swprintf(buf, 48, L"Daily %02lld:%02lld (%ls)", static_cast<long long>(I(policy, "scheduledScanHour")),
-                     static_cast<long long>(I(policy, "scheduledScanMinute")), Capitalize(S(policy, "scheduledScanType")).c_str());
+            swprintf(buf, 48, L"%ls daily %02lld:%02lld", Capitalize(S(policy, "scheduledScanType")).c_str(),
+                     static_cast<long long>(I(policy, "scheduledScanHour")),
+                     static_cast<long long>(I(policy, "scheduledScanMinute")));
             sched = buf;
         }
         struct ChipData {
@@ -142,12 +143,12 @@ private:
         } chips[6] = {
             {kernel, L"Kernel sensor", kernel ? L"Connected" : L"Not loaded"},
             {protect && policy.value("preventionVerdicts", true), L"EDR response",
-             protect ? (policy.value("preventionVerdicts", true) ? L"Prevent (pre-execution)" : L"Kill after detection")
+             protect ? (policy.value("preventionVerdicts", true) ? L"Pre-execution block" : L"Kill on detection")
                      : L"Detect only"},
             {prot, L"Tamper protection", policy.value("tamperProtection", true) ? (prot ? L"Enforced" : L"Not enforced") : L"Disabled"},
             {policy.value("onExecuteScan", true), L"On-execute scanning", policy.value("onExecuteScan", true) ? L"On" : L"Off"},
             {I(rules, "sigma") + I(rules, "yara") > 0, L"Rules loaded",
-             std::to_wstring(I(rules, "sigma")) + L" Sigma \x00B7 " + std::to_wstring(I(rules, "yara")) + L" YARA"},
+             std::to_wstring(I(rules, "sigma")) + L" Sigma, " + std::to_wstring(I(rules, "yara")) + L" YARA"},
             {policy.value("scheduledScan", false), L"Scheduled scan", sched},
         };
         for (int i = 0; i < 6; ++i) {

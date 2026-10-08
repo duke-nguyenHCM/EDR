@@ -203,7 +203,7 @@ bool UI::Button(Id id, const Rect& r, const std::wstring& label, ButtonStyle sty
     if (enabled) Region(id, r);
     bool hot = enabled && Hot(id);
     bool pressed = enabled && Pressed(id);
-    D2D1_COLOR_F bg, fg = theme::kText, border = theme::kBorder;
+    D2D1_COLOR_F bg = theme::kCardRaised, fg = theme::kText, border = theme::kBorder;
     switch (style) {
         case ButtonStyle::Primary:
             bg = pressed ? theme::kAccentPressed : hot ? theme::kAccentHover : theme::kAccent;

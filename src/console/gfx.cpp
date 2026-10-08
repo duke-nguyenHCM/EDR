@@ -1,6 +1,7 @@
 // Bastion console - Direct2D / DirectWrite rendering helpers.
 #include "gfx.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace bastion::ui {
@@ -72,11 +73,20 @@ bool Gfx::Begin() {
     CreateTarget();
     if (!rt_) return false;
     rt_->BeginDraw();
+    inFrame_ = true;
+    clipDepth_ = 0;
     return true;
 }
 
+void Gfx::AbortFrame() {
+    if (!rt_ || !inFrame_) return;
+    while (clipDepth_ > 0) PopClip();
+    End();
+}
+
 void Gfx::End() {
-    if (!rt_) return;
+    if (!rt_ || !inFrame_) return;
+    inFrame_ = false;
     HRESULT hr = rt_->EndDraw();
     if (hr == static_cast<HRESULT>(D2DERR_RECREATE_TARGET)) DiscardTarget();
 }
@@ -114,17 +124,19 @@ void Gfx::Ring(float cx, float cy, float radius, float thickness, float startDeg
         rt_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), radius, radius), Brush(c), thickness);
         return;
     }
+    // Arcs are tessellated into short line segments (exact enough at UI sizes
+    // and independent of arc support in the renderer).
     ID2D1PathGeometry* path = nullptr;
     if (FAILED(factory_->CreatePathGeometry(&path))) return;
     ID2D1GeometrySink* sink = nullptr;
     if (SUCCEEDED(path->Open(&sink))) {
-        float a0 = (startDeg - 90.0f) * kPi / 180.0f;
-        float a1 = (startDeg + sweepDeg - 90.0f) * kPi / 180.0f;
-        sink->BeginFigure(D2D1::Point2F(cx + radius * std::cos(a0), cy + radius * std::sin(a0)),
-                          D2D1_FIGURE_BEGIN_HOLLOW);
-        sink->AddArc(D2D1::ArcSegment(D2D1::Point2F(cx + radius * std::cos(a1), cy + radius * std::sin(a1)),
-                                      D2D1::SizeF(radius, radius), 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                                      sweepDeg > 180.0f ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
+        int steps = std::max(2, static_cast<int>(sweepDeg / 3.0f));
+        auto point = [&](float deg) {
+            float a = (deg - 90.0f) * kPi / 180.0f;
+            return D2D1::Point2F(cx + radius * std::cos(a), cy + radius * std::sin(a));
+        };
+        sink->BeginFigure(point(startDeg), D2D1_FIGURE_BEGIN_HOLLOW);
+        for (int i = 1; i <= steps; ++i) sink->AddLine(point(startDeg + sweepDeg * static_cast<float>(i) / steps));
         sink->EndFigure(D2D1_FIGURE_END_OPEN);
         sink->Close();
         sink->Release();
@@ -223,8 +235,15 @@ float Gfx::MeasureWrapped(const std::wstring& s, float width, float size, bool m
     return m.height;
 }
 
-void Gfx::PushClip(const Rect& r) { rt_->PushAxisAlignedClip(r.D2D(), D2D1_ANTIALIAS_MODE_ALIASED); }
+void Gfx::PushClip(const Rect& r) {
+    rt_->PushAxisAlignedClip(r.D2D(), D2D1_ANTIALIAS_MODE_ALIASED);
+    ++clipDepth_;
+}
 
-void Gfx::PopClip() { rt_->PopAxisAlignedClip(); }
+void Gfx::PopClip() {
+    if (clipDepth_ <= 0) return;
+    rt_->PopAxisAlignedClip();
+    --clipDepth_;
+}
 
 }  // namespace bastion::ui

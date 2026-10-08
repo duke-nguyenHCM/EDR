@@ -238,7 +238,7 @@ private:
             return;
         }
         bool custom = !rule.value("builtin", false);
-        Rect actions = r.TakeBottom(custom ? 68 : 0);
+        Rect actions = r.TakeBottom(custom ? 68.0f : 0.0f);
         if (custom) {
             ui.g.Line(actions.x, actions.y, actions.Right(), actions.y, theme::kBorder);
             std::wstring source = W(rule, "source");
@@ -338,7 +338,7 @@ private:
             return;
         }
         bool custom = !f.value("builtin", false);
-        Rect actions = r.TakeBottom(custom ? 68 : 0);
+        Rect actions = r.TakeBottom(custom ? 68.0f : 0.0f);
         if (custom) {
             ui.g.Line(actions.x, actions.y, actions.Right(), actions.y, theme::kBorder);
             if (ui.Button(MakeId("yara-delete"), Rect{actions.x + 20, actions.y + 16, actions.w - 40, 38}, L"Delete rule file",

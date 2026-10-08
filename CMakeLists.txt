@@ -97,6 +97,12 @@ add_executable(BastionConsole WIN32
 target_link_libraries(BastionConsole PRIVATE
   bastion_common d2d1 dwrite windowscodecs dwmapi uxtheme comctl32 comdlg32 shcore)
 
+# Our .manifest files carry the UAC level; keep the linker from adding a conflicting one.
+if(MSVC)
+  target_link_options(BastionConsole PRIVATE /MANIFESTUAC:NO)
+  target_link_options(bastionctl PRIVATE /MANIFESTUAC:NO)
+endif()
+
 # Resource scripts find bastion_version.h and the icon through the include path.
 foreach(target BastionAgent bastionctl BastionConsole)
   target_include_directories(${target} PRIVATE ${CMAKE_SOURCE_DIR}/src/common ${CMAKE_SOURCE_DIR}/assets)
@@ -107,5 +113,13 @@ enable_testing()
 add_executable(sigma_tests tests/sigma_tests.cpp)
 target_link_libraries(sigma_tests PRIVATE bastion_sigma)
 add_test(NAME sigma COMMAND sigma_tests ${CMAKE_SOURCE_DIR}/rules/sigma ${CMAKE_SOURCE_DIR}/tests/sigma_samples.yml)
+
+# ---------------------------------------------------------------- developer tools
+option(BASTION_BUILD_TOOLS "Build developer tools (console mock agent)" ON)
+if(BASTION_BUILD_TOOLS)
+  # Serves synthetic data over the real control channel (see tools/mock_agent).
+  add_executable(bastion_mock_agent tools/mock_agent/mock_agent.cpp src/agent/ipc_server.cpp src/agent/log.cpp)
+  target_link_libraries(bastion_mock_agent PRIVATE bastion_common)
+endif()
 
 install(TARGETS BastionAgent bastionctl BastionConsole RUNTIME DESTINATION bin)

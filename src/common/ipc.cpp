@@ -141,12 +141,19 @@ void Client::ReaderLoop() {
                 std::lock_guard<std::mutex> lock(handlerMu_);
                 handler = onEvent_;
             }
-            if (handler) handler(j.value("event", ""), j.contains("data") ? j["data"] : json::object());
+            if (handler && j["event"].is_string()) {
+                try {
+                    handler(j["event"].get<std::string>(), j.contains("data") ? j["data"] : json::object());
+                } catch (const std::exception&) {
+                    // a faulty handler must not kill the reader thread
+                }
+            }
             continue;
         }
-        if (j.contains("id")) {
+        if (j.contains("id") && j["id"].is_number_integer()) {
+            int64_t id = j["id"].get<int64_t>();
             std::lock_guard<std::mutex> lock(mu_);
-            responses_[j["id"].get<int64_t>()] = std::move(j);
+            responses_[id] = std::move(j);
             cv_.notify_all();
         }
     }
