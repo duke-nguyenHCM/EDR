@@ -52,7 +52,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design and [docs/RULES.
 
 ## Building
 
-Everything is built by CI (`.github/workflows/build.yml`) on `windows-2022`; the artifacts contain the MSI and a test-signing certificate. To build locally you need:
+Everything is built by CI (`.github/workflows/build.yml`) on `windows-2022`; the artifacts contain the MSI and a test-signing certificate. CI then installs the MSI on the runner and runs an end-to-end smoke test ([`scripts/smoke_test.ps1`](scripts/smoke_test.ps1)): EICAR detection and deletion, the EDR test rule, custom YARA/Sigma import, passphrase-protected tamper settings and uninstall. Runners cannot load test-signed drivers, so this covers the agent in degraded (ETW) mode; kernel features need a test-signing VM. To build locally you need:
 
 * Visual Studio 2022 with *Desktop development with C++*, the **Windows Driver Kit** (WDK 10.0.26100+) and the Spectre-mitigated libraries
 * CMake 3.21+, [vcpkg](https://github.com/microsoft/vcpkg) (`VCPKG_ROOT`), Python 3
@@ -83,7 +83,7 @@ msiexec /x BastionEndpointSecurity-<version>-x64.msi /qn UNINSTALL_PASSPHRASE="S
 **Driver signing.** 64-bit Windows only loads signed kernel drivers.
 
 * **Production:** sign the driver with an EV code-signing certificate and submit it to Microsoft for *attestation signing* (Partner Center). The resulting driver loads on any Windows 10/11 machine, including with Secure Boot and HVCI enabled.
-* **Test machines:** CI builds are test-signed. On a test VM, disable Secure Boot, run `bcdedit /set testsigning on`, reboot, then install the MSI.
+* **Test machines:** CI builds are test-signed. On a test VM, disable Secure Boot, run `Enable-TestSigning.ps1 -CertificatePath BastionTestSigning.cer` from the MSI artifact (it imports the certificate and runs `bcdedit /set testsigning on`), reboot, then install the MSI.
 
 If the driver cannot load, the agent still runs in **degraded mode**: an ETW sensor provides telemetry, with no pre-execution blocking and no self-protection, and the console shows the reason.
 

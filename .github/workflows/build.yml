@@ -92,6 +92,7 @@ jobs:
           path: |
             out/dist/*.msi
             out/dist/*.cer
+            out/dist/*.ps1
           if-no-files-found: error
 
       - name: Upload binaries and symbols
@@ -102,3 +103,15 @@ jobs:
             out/stage/bin
             out/stage/driver
             out/stage/symbols
+
+      - name: Install and smoke-test the MSI
+        shell: pwsh
+        run: ./scripts/smoke_test.ps1 -Msi (Get-ChildItem out/dist/*.msi | Select-Object -First 1).FullName -LogDir out/smoke
+
+      - name: Upload smoke-test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-test-logs
+          path: out/smoke
+          if-no-files-found: ignore

@@ -10,7 +10,13 @@
 
 .EXAMPLE
     # production signing with a certificate from the CurrentUser\My store
-    .\scripts\build.ps1 -CertThumbprint 0123456789ABCDEF...
+    .\scripts\build.ps1 -CertThumbprint 0123456789ABCDEF... -TimestampUrl http://timestamp.digicert.com
+
+.EXAMPLE
+    # package an attestation-signed driver returned by Microsoft Partner Center;
+    # the driver keeps Microsoft's signature, everything else is signed with your certificate
+    .\scripts\build.ps1 -Steps stage,sign,msi -SignedDriver .\signed\BastionDrv.sys `
+        -CertThumbprint 0123456789ABCDEF... -TimestampUrl http://timestamp.digicert.com
 
 .NOTES
     Requirements: Visual Studio 2022 (Desktop C++), Windows Driver Kit, CMake,
@@ -23,6 +29,8 @@ param(
     [string[]]$Steps = @("configure", "build", "test", "driver", "stage", "sign", "msi"),
     [switch]$TestSign,
     [string]$CertThumbprint = "",
+    [string]$TimestampUrl = "",        # RFC 3161 timestamp server (recommended for production)
+    [string]$SignedDriver = "",        # Microsoft-signed BastionDrv.sys to package instead of the build output
     [string]$VcpkgRoot = $env:VCPKG_ROOT
 )
 
@@ -88,7 +96,11 @@ if (Step "stage") {
         if (Test-Path "$BuildDir\$Configuration\$exe.pdb") { Copy-Item "$BuildDir\$Configuration\$exe.pdb" "$Stage\symbols\" }
     }
     $driverOut = Join-Path $Out "driver\$Configuration"
-    Copy-Item "$driverOut\BastionDrv.sys" "$Stage\driver\"
+    if ($SignedDriver) {
+        Copy-Item $SignedDriver "$Stage\driver\BastionDrv.sys"
+    } else {
+        Copy-Item "$driverOut\BastionDrv.sys" "$Stage\driver\"
+    }
     if (Test-Path "$driverOut\BastionDrv.pdb") { Copy-Item "$driverOut\BastionDrv.pdb" "$Stage\symbols\" }
     Copy-Item (Join-Path $Root "src\driver\BastionDrv.inf") "$Stage\driver\"
 }
@@ -104,14 +116,18 @@ if (Step "sign") {
         }
         New-Item -ItemType Directory -Force $Dist | Out-Null
         Export-Certificate -Cert $cert -FilePath (Join-Path $Dist "BastionTestSigning.cer") | Out-Null
+        Copy-Item (Join-Path $Root "scripts\Enable-TestSigning.ps1") $Dist
         $CertThumbprint = $cert.Thumbprint
     }
     if ($CertThumbprint) {
         $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
             Sort-Object FullName -Descending | Select-Object -First 1
         if (-not $signtool) { throw "signtool.exe not found (Windows SDK)" }
-        $files = @("$Stage\driver\BastionDrv.sys") + (Get-ChildItem "$Stage\bin\*.exe" | ForEach-Object FullName)
-        Exec "Code signing" { & $signtool.FullName sign /fd sha256 /sha1 $CertThumbprint /d "Bastion Endpoint Security" $files }
+        $files = @(Get-ChildItem "$Stage\bin\*.exe" | ForEach-Object FullName)
+        # Never re-sign a Microsoft (attestation) signed driver: that would replace its signature.
+        if (-not $SignedDriver) { $files = @("$Stage\driver\BastionDrv.sys") + $files }
+        $tsArgs = if ($TimestampUrl) { @("/tr", $TimestampUrl, "/td", "sha256") } else { @() }
+        Exec "Code signing" { & $signtool.FullName sign /fd sha256 /sha1 $CertThumbprint @tsArgs /d "Bastion Endpoint Security" $files }
     } else {
         Write-Host "==> Skipping code signing (no -TestSign / -CertThumbprint)" -ForegroundColor Yellow
     }
@@ -137,7 +153,8 @@ if (Step "msi") {
     if ($CertThumbprint) {
         $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
             Sort-Object FullName -Descending | Select-Object -First 1
-        Exec "MSI signing" { & $signtool.FullName sign /fd sha256 /sha1 $CertThumbprint /d "Bastion Endpoint Security" $msi }
+        $tsArgs = if ($TimestampUrl) { @("/tr", $TimestampUrl, "/td", "sha256") } else { @() }
+        Exec "MSI signing" { & $signtool.FullName sign /fd sha256 /sha1 $CertThumbprint @tsArgs /d "Bastion Endpoint Security" $msi }
     }
     Copy-Item "$Stage\symbols" (Join-Path $Dist "symbols") -Recurse -Force -ErrorAction SilentlyContinue
     Write-Host "MSI: $msi" -ForegroundColor Green

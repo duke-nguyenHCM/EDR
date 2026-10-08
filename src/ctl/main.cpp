@@ -81,9 +81,11 @@ void Usage() {
         "  tamper on | tamper off --passphrase P\n"
         "  passphrase set <new> [--current P]  protect tamper/uninstall operations\n"
         "  maintenance [--passphrase P] [--minutes N]\n"
-        "                                      suspend self-protection (upgrade/uninstall)\n\n"
+        "                                      suspend self-protection (upgrade/uninstall)\n"
+        "  maintenance end                     end maintenance mode, restore protection\n\n"
         "Kernel sensor\n"
-        "  driver status | driver install --install-dir DIR [--data-dir DIR] [--dev] | driver uninstall\n\n"
+        "  driver status | driver reconnect\n"
+        "  driver install --install-dir DIR [--data-dir DIR] [--dev] | driver uninstall\n\n"
         "Self tests\n"
         "  test edr                            run a harmless command that triggers the EDR test rule\n"
         "  test epp                            write an EICAR test file and scan it\n",
@@ -394,6 +396,12 @@ bool StartAgentService() {
 // Used by the MSI for uninstall/upgrade: suspends self-protection so files,
 // services and the driver can be removed. Exit code 0 means "safe to proceed".
 int CmdMaintenance(const Args& a) {
+    if (a.positional.size() > 1 && a.positional[1] == "end") {
+        json out;
+        if (!Connect() || !Call("maintenance.end", json::object(), out)) return 1;
+        printf("Maintenance mode ended: self-protection restored.\n");
+        return 0;
+    }
     int minutes = std::stoi(a.Get("minutes", "30"));
     if (!Connect(true)) {
         if (!ctl::IsDriverRunning()) {
@@ -416,6 +424,16 @@ int CmdMaintenance(const Args& a) {
 int CmdDriver(const Args& a) {
     std::string sub = a.positional.size() > 1 ? a.positional[1] : "status";
     if (sub == "status") return ctl::DriverStatus();
+    if (sub == "reconnect") {
+        json out;
+        if (!Connect() || !Call("driver.reconnect", json::object(), out)) return 1;
+        if (out.value("connected", false)) {
+            printf("Kernel sensor connected.\n");
+            return 0;
+        }
+        printf("Kernel sensor not connected: %s\n", Str(out, "error").c_str());
+        return 3;
+    }
     if (sub == "install") {
         ctl::DriverInstallOptions o;
         o.installDir = text::Widen(a.Get("install-dir"));
@@ -425,16 +443,19 @@ int CmdDriver(const Args& a) {
         return ctl::DriverInstall(o);
     }
     if (sub == "uninstall") return ctl::DriverUninstall();
-    fprintf(stderr, "usage: bastionctl driver status | install --install-dir DIR | uninstall\n");
+    fprintf(stderr, "usage: bastionctl driver status | reconnect | install --install-dir DIR | uninstall\n");
     return 2;
 }
 
 int CmdTest(const Args& a) {
     std::string what = a.positional.size() > 1 ? a.positional[1] : "";
     if (what == "edr") {
-        printf("Launching: cmd.exe /c echo BASTION-EDR-TEST-7c1f\n"
-               "In Protect mode the process is blocked; check the Threats view.\n");
-        wchar_t cmd[] = L"cmd.exe /c echo BASTION-EDR-TEST-7c1f";
+        // The test process stays alive for ~5 s so that it can also be detected
+        // and killed by the ETW sensor (degraded mode), which reads the command
+        // line from the running process.
+        printf("Launching: cmd.exe /c echo BASTION-EDR-TEST-7c1f & ping -n 6 127.0.0.1\n"
+               "In Protect mode the process is blocked or killed; check the Threats view.\n");
+        wchar_t cmd[] = L"cmd.exe /c echo BASTION-EDR-TEST-7c1f & ping -n 6 127.0.0.1 >nul";
         STARTUPINFOW si{sizeof(si)};
         PROCESS_INFORMATION pi{};
         if (!CreateProcessW(nullptr, cmd, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
@@ -442,7 +463,7 @@ int CmdTest(const Args& a) {
             printf("Process creation was refused (%s) - prevention works.\n", win::ErrorMessageA(err).c_str());
             return 0;
         }
-        WaitForSingleObject(pi.hProcess, 5000);
+        WaitForSingleObject(pi.hProcess, 15000);
         DWORD code = 0;
         GetExitCodeProcess(pi.hProcess, &code);
         CloseHandle(pi.hThread);
