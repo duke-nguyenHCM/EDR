@@ -203,8 +203,7 @@ void IpcServer::SessionLoop(Session* s) {
             ZeroMemory(&readOv, sizeof(readOv));
             readOv.hEvent = s->readEvent.Get();
             ResetEvent(s->readEvent.Get());
-            DWORD read = 0;
-            BOOL ok = ReadFile(s->pipe.Get(), buffer.data(), static_cast<DWORD>(buffer.size()), &read, &readOv);
+            BOOL ok = ReadFile(s->pipe.Get(), buffer.data(), static_cast<DWORD>(buffer.size()), nullptr, &readOv);
             DWORD err = ok ? ERROR_SUCCESS : GetLastError();
             if (!ok && err != ERROR_IO_PENDING && err != ERROR_MORE_DATA) break;
             readPending = true;

@@ -2,40 +2,45 @@
 #include "ipc.h"
 
 #include <chrono>
+#include <vector>
 
 namespace bastion::ipc {
 
+// For overlapped handles the byte counts returned directly by ReadFile /
+// WriteFile are unreliable (documented as "should be NULL"); always take them
+// from GetOverlappedResult, including when the call completed synchronously.
+static bool WaitIo(HANDLE pipe, OVERLAPPED& ov, HANDLE ioEvent, HANDLE stopEvent, DWORD timeoutMs, DWORD& bytes,
+                   DWORD& error) {
+    HANDLE waits[2] = {ioEvent, stopEvent};
+    DWORD w = WaitForMultipleObjects(stopEvent ? 2 : 1, waits, FALSE, timeoutMs);
+    if (w != WAIT_OBJECT_0) {
+        CancelIoEx(pipe, &ov);
+        GetOverlappedResult(pipe, &ov, &bytes, TRUE);
+        error = ERROR_OPERATION_ABORTED;
+        return false;
+    }
+    BOOL ok = GetOverlappedResult(pipe, &ov, &bytes, FALSE);
+    error = ok ? ERROR_SUCCESS : GetLastError();
+    return true;
+}
+
 bool ReadMessage(HANDLE pipe, HANDLE ioEvent, std::string& out, HANDLE stopEvent) {
     out.clear();
-    char buffer[64 * 1024];
+    std::vector<char> buffer(64 * 1024);
     for (;;) {
         OVERLAPPED ov{};
         ov.hEvent = ioEvent;
         ResetEvent(ioEvent);
-        DWORD read = 0;
-        BOOL ok = ReadFile(pipe, buffer, sizeof(buffer), &read, &ov);
-        DWORD err = ok ? ERROR_SUCCESS : GetLastError();
-        if (!ok && err == ERROR_IO_PENDING) {
-            HANDLE waits[2] = {ioEvent, stopEvent};
-            DWORD w = WaitForMultipleObjects(stopEvent ? 2 : 1, waits, FALSE, INFINITE);
-            if (w != WAIT_OBJECT_0) {
-                CancelIoEx(pipe, &ov);
-                GetOverlappedResult(pipe, &ov, &read, TRUE);
-                return false;
-            }
-            ok = GetOverlappedResult(pipe, &ov, &read, FALSE);
-            err = ok ? ERROR_SUCCESS : GetLastError();
+        if (!ReadFile(pipe, buffer.data(), static_cast<DWORD>(buffer.size()), nullptr, &ov)) {
+            DWORD err = GetLastError();
+            if (err != ERROR_IO_PENDING && err != ERROR_MORE_DATA) return false;
         }
-        if (ok) {
-            out.append(buffer, read);
-            return true;
-        }
-        if (err == ERROR_MORE_DATA) {
-            out.append(buffer, read);
-            if (out.size() > kMaxMessage) return false;
-            continue;
-        }
-        return false;
+        DWORD read = 0, err = 0;
+        if (!WaitIo(pipe, ov, ioEvent, stopEvent, INFINITE, read, err)) return false;
+        if (err != ERROR_SUCCESS && err != ERROR_MORE_DATA) return false;
+        out.append(buffer.data(), read);
+        if (out.size() > kMaxMessage) return false;
+        if (err == ERROR_SUCCESS) return true;  // message complete
     }
 }
 
@@ -44,19 +49,12 @@ bool WriteMessage(HANDLE pipe, HANDLE ioEvent, const std::string& msg, HANDLE st
     OVERLAPPED ov{};
     ov.hEvent = ioEvent;
     ResetEvent(ioEvent);
-    DWORD written = 0;
-    BOOL ok = WriteFile(pipe, msg.data(), static_cast<DWORD>(msg.size()), &written, &ov);
-    if (!ok && GetLastError() == ERROR_IO_PENDING) {
-        HANDLE waits[2] = {ioEvent, stopEvent};
-        DWORD w = WaitForMultipleObjects(stopEvent ? 2 : 1, waits, FALSE, timeoutMs);
-        if (w != WAIT_OBJECT_0) {
-            CancelIoEx(pipe, &ov);
-            GetOverlappedResult(pipe, &ov, &written, TRUE);
-            return false;
-        }
-        ok = GetOverlappedResult(pipe, &ov, &written, FALSE);
-    }
-    return ok && written == msg.size();
+    if (!WriteFile(pipe, msg.data(), static_cast<DWORD>(msg.size()), nullptr, &ov) &&
+        GetLastError() != ERROR_IO_PENDING)
+        return false;
+    DWORD written = 0, err = 0;
+    if (!WaitIo(pipe, ov, ioEvent, stopEvent, timeoutMs, written, err)) return false;
+    return err == ERROR_SUCCESS && written == msg.size();
 }
 
 Client::Client() {

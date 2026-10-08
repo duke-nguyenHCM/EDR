@@ -35,7 +35,6 @@
 
     <Icon Id="BastionIcon" SourceFile="$(var.AssetsDir)\bastion.ico" />
     <Property Id="ARPPRODUCTICON" Value="BastionIcon" />
-    <Property Id="ARPNOMODIFY" Value="1" />
     <!-- Repair would rewrite tamper-protected files; reinstall/upgrade instead. -->
     <Property Id="ARPNOREPAIR" Value="1" />
     <Property Id="ARPCOMMENTS" Value="Endpoint detection and response with anti-malware file scanning." />

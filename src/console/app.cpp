@@ -93,7 +93,7 @@ std::wstring FormatBytes(uint64_t b) {
         ++u;
     }
     wchar_t buf[32];
-    swprintf(buf, 32, u == 0 ? L"%.0f %s" : L"%.1f %s", v, units[u]);
+    swprintf(buf, 32, u == 0 ? L"%.0f %ls" : L"%.1f %ls", v, units[u]);
     return buf;
 }
 
