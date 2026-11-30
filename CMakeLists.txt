@@ -57,6 +57,7 @@ add_executable(BastionAgent
   src/agent/agent.cpp
   src/agent/config.cpp
   src/agent/driver_client.cpp
+  src/agent/file_scan_service.cpp
   src/agent/enrich.cpp
   src/agent/etw_monitor.cpp
   src/agent/ipc_server.cpp

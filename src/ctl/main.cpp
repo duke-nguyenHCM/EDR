@@ -144,6 +144,12 @@ int CmdStatus() {
            p.value("protectMode", true) ? "Protect" : "Detect", Str(p, "responseLevel").c_str(),
            p.value("preventionVerdicts", true) ? "on" : "off");
     printf("  On-execute scanning: %s\n", p.value("onExecuteScan", true) ? "on" : "off");
+    printf("  Real-time scanning : on-access %s, on-write %s (scope %s)\n", p.value("onAccessScan", true) ? "on" : "off",
+           p.value("onWriteScan", true) ? "on" : "off", Str(p, "onAccessScope").c_str());
+    if (d.value("connected", false) && d.contains("fileScansRequested"))
+        printf("  File scans         : %lld on access, %lld cache hits, %lld queued, %lld blocked, %lld timeouts\n",
+               d.value("fileScansRequested", 0LL), d.value("fileScanCacheHits", 0LL), d.value("fileScansQueued", 0LL),
+               d.value("filesBlocked", 0LL), d.value("fileScanTimeouts", 0LL));
     printf("  Tamper protection  : %s%s\n", p.value("tamperProtection", true) ? "on" : "OFF",
            s.value("hasPassphrase", false) ? " (passphrase set)" : "");
     if (s["maintenance"].value("active", false))

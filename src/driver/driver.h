@@ -11,6 +11,8 @@
  *        - CmRegisterCallbackEx blocks modification of product registry keys.
  *        - The filter refuses unload/detach while protection is enabled.
  *   3. Response: kernel-mode process termination on request of the agent.
+ *   4. On-access / on-write file scanning (scan.c): opens of unknown files
+ *      wait for an agent verdict, modified files are reported after close.
  */
 #pragma once
 
@@ -23,6 +25,12 @@
 #define BST_MAX_PROTECTED_PIDS  16
 #define BST_MAX_TRUST_CANDIDATES 8
 #define BST_MAX_PROTECTED_PATHS 16
+#define BST_MAX_INFLIGHT_SCANS  128
+#define BST_MAX_SCAN_PATH_BYTES (8u * 1024u)
+
+#ifndef STATUS_VIRUS_INFECTED
+#define STATUS_VIRUS_INFECTED   ((NTSTATUS)0xC0000906L)
+#endif
 
 #define BST_LOG(fmt, ...) \
     DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_INFO_LEVEL, "[BastionDrv] " fmt "\n", __VA_ARGS__)
@@ -77,12 +85,49 @@ typedef struct _BST_QUEUE_ENTRY {
     UCHAR      Data[1];       /* BST_EVENT_HEADER + payload, 8-byte aligned */
 } BST_QUEUE_ENTRY, *PBST_QUEUE_ENTRY;
 
+/* Per-file verdict cache (stream context). A verdict is trusted while
+ * Generation matches g_Bst.ScanGeneration and Modified is 0. */
+typedef enum _BST_FILE_STATE {
+    BstFileUnknown  = 0,
+    BstFileClean    = 1,
+    BstFileInfected = 2,
+} BST_FILE_STATE;
+
+typedef struct _BST_STREAM_CONTEXT {
+    KEVENT          ScanDone;    /* notification event, signaled while no scan is running */
+    volatile LONG   Busy;        /* 1 while a scan of this file is in progress */
+    volatile LONG   State;       /* BST_FILE_STATE */
+    volatile LONG   Generation;
+    volatile LONG   Modified;
+} BST_STREAM_CONTEXT, *PBST_STREAM_CONTEXT;
+
+/* Section handed to the agent for one scan (FltCreateSectionForDataScan). */
+typedef struct _BST_SECTION_CONTEXT {
+    HANDLE          SectionHandle;   /* valid in the agent process */
+    PVOID           SectionObject;
+} BST_SECTION_CONTEXT, *PBST_SECTION_CONTEXT;
+
+/* A synchronous scan waiting for the agent. Orphaned: the requester gave up
+ * (timeout) while the agent still had the section; the agent's close command
+ * releases it. */
+typedef struct _BST_SCAN_ENTRY {
+    ULONG64              ScanId;
+    PFLT_INSTANCE        Instance;
+    PFILE_OBJECT         FileObject;     /* referenced */
+    PBST_SECTION_CONTEXT Section;
+    LONGLONG             FileSize;
+    BOOLEAN              InUse;
+    BOOLEAN              Orphaned;
+} BST_SCAN_ENTRY, *PBST_SCAN_ENTRY;
+
 typedef struct _BST_GLOBALS {
     PDRIVER_OBJECT  DriverObject;
     PFLT_FILTER     Filter;
     PFLT_PORT       ServerPort;
     PFLT_PORT       ClientPort;
     HANDLE          ClientProcessId;
+    PFLT_PORT       ScanServerPort;
+    PFLT_PORT       ScanClientPort;
 
     volatile LONG   ProtectionFlags;
     ULONG           Capabilities;
@@ -109,6 +154,23 @@ typedef struct _BST_GLOBALS {
     volatile LONG   VerdictTimeoutMs;
     volatile LONG   VerdictConsecutiveTimeouts;
     volatile LONG64 VerdictSuspendedUntil;   /* interrupt time */
+
+    /* file scanning (scan.c) */
+    volatile LONG   ScanFlags;               /* BST_SCAN_* */
+    volatile LONG   ScanTimeoutMs;
+    volatile LONG   ScanMaxSyncMB;
+    volatile LONG   ScanGeneration;
+    volatile LONG   ScanConsecutiveTimeouts;
+    volatile LONG64 ScanSuspendedUntil;      /* interrupt time */
+    volatile LONG64 ScanIdNext;
+    volatile LONG64 FileScansRequested;
+    volatile LONG64 FileScanCacheHits;
+    volatile LONG64 FileScanTimeouts;
+    volatile LONG64 FilesBlocked;
+    volatile LONG64 FileScansQueued;
+    EX_PUSH_LOCK    ScanLock;
+    BOOLEAN         ScanLockInitialized;
+    BST_SCAN_ENTRY  Scans[BST_MAX_INFLIGHT_SCANS];
 
     /* protected processes (lock-free reads, interlocked writes) */
     volatile LONG   ProtectedPids[BST_MAX_PROTECTED_PIDS];
@@ -191,3 +253,16 @@ VOID     BstRegistryShutdown(VOID);
 
 /* fsfilter.c */
 extern CONST FLT_REGISTRATION BstFilterRegistration;
+BOOLEAN  BstIsProtectedName(_In_ PFLT_FILE_NAME_INFORMATION NameInfo);
+
+/* scan.c */
+extern CONST FLT_CONTEXT_REGISTRATION BstContextRegistration[];
+VOID     BstScanInitialize(VOID);
+VOID     BstScanShutdown(VOID);
+BOOLEAN  BstScanWantsOpen(_In_ PFLT_CALLBACK_DATA Data);
+VOID     BstScanPostCreate(_Inout_ PFLT_CALLBACK_DATA Data, _In_ PCFLT_RELATED_OBJECTS FltObjects);
+VOID     BstScanMarkModified(_In_ PCFLT_RELATED_OBJECTS FltObjects);
+VOID     BstScanPreCleanup(_In_ PFLT_CALLBACK_DATA Data, _In_ PCFLT_RELATED_OBJECTS FltObjects);
+NTSTATUS BstScanCreateSection(_In_ ULONG64 ScanId, _Out_ BST_SCAN_SECTION_REPLY *Reply);
+NTSTATUS BstScanCloseSection(_In_ ULONG64 ScanId);
+VOID     BstScanClientDisconnected(VOID);

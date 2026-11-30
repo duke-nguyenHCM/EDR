@@ -227,7 +227,7 @@ The agent reads these optional `meta` fields:
 
 **Every** YARA match is acted on, regardless of severity:
 
-1. Processes running the file are killed. On execution, a match blocks the process before it starts.
+1. Processes running the file are killed. On execution, a match blocks the process before it starts. When a file is opened or a DLL loaded (on-access scanning), the open fails.
 2. The file is **deleted**. A locked file is deleted at the next reboot.
 3. A threat is recorded, with all matching rules and the file's MD5, SHA-1 and SHA-256.
 

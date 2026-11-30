@@ -1,12 +1,14 @@
-// Bastion Endpoint Security - EPP file scanning (on-demand, scheduled and
-// on-execute). Designed to stay out of the user's way: background I/O and CPU
-// priority, bounded work queue, size limits, placeholder (OneDrive) skipping
-// and a verdict cache keyed by (path, size, mtime, rule generation).
+// Bastion Endpoint Security - EPP file scanning: on-demand, scheduled,
+// on-execute, and the background half of on-access / on-write scanning.
+// Designed to stay out of the user's way: background I/O and CPU priority,
+// bounded work queue, size limits, placeholder (OneDrive) skipping and a
+// verdict cache keyed by (path, size, mtime, rule generation).
 #pragma once
 
 #include <nlohmann/json.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -41,7 +43,14 @@ public:
     // Uses the cache; scans inline when allowed and the file is small enough.
     ImageVerdict CheckImage(const std::wstring& path, bool allowInlineScan, uint64_t inlineMaxBytes,
                             std::vector<YaraMatch>* matches);
-    void QueueImage(const std::wstring& path, uint32_t pid);
+    void QueueImage(const std::wstring& path, uint32_t pid) { QueueFile(path, pid, "on-execute"); }
+    // Background scan of one file; detections are remediated with `source`
+    // ("on-execute", "on-write", "on-access").
+    void QueueFile(const std::wstring& path, uint32_t pid, const std::string& source);
+    // Remediation of a detection made synchronously elsewhere (on-access),
+    // off the caller's thread.
+    void QueueDetection(const std::wstring& path, std::vector<YaraMatch> matches, uint32_t pid,
+                        const std::string& source, bool executionBlocked);
     void ResetCache();
 
 private:
@@ -83,11 +92,19 @@ private:
     std::unordered_set<uint64_t> clean_;
     std::unordered_map<uint64_t, std::vector<YaraMatch>> malicious_;
 
-    // on-execute background queue
+    // background queue: large images, modified files, on-access remediation
     std::thread execThread_;
     std::mutex execMu_;
     std::condition_variable execCv_;
-    std::deque<std::pair<std::wstring, uint32_t>> execQueue_;
+    struct BackgroundItem {
+        std::wstring path;
+        uint32_t pid = 0;
+        std::string source;
+        std::vector<YaraMatch> matches;   // non-empty: remediate only
+        bool executionBlocked = false;
+        std::chrono::steady_clock::time_point notBefore;
+    };
+    std::deque<BackgroundItem> execQueue_;
     std::unordered_set<std::wstring> execPending_;
     bool stopping_ = false;
 };

@@ -47,6 +47,10 @@ public:
 
     // Scans a file. Returns false if the file could not be scanned.
     bool ScanFile(const std::wstring& path, int timeoutSec, std::vector<YaraMatch>& matches, std::string* error) const;
+    // Scans a mapped view (on-access scanning). An in-page error while reading
+    // the view (file on failing or removed media) is reported as a failure.
+    bool ScanMemory(const uint8_t* data, size_t size, int timeoutSec, std::vector<YaraMatch>& matches,
+                    std::string* error) const;
 
     uint64_t Generation() const { return generation_.load(); }
     size_t RuleCount() const { return ruleCount_.load(); }

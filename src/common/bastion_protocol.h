@@ -16,9 +16,10 @@
 #pragma once
 
 #define BST_PORT_NAME               L"\\BastionPort"
+#define BST_SCAN_PORT_NAME          L"\\BastionScanPort" /* synchronous file scan requests */
 #define BST_DRIVER_SERVICE_NAME     L"BastionDrv"
 #define BST_DRIVER_ALTITUDE         L"328919"
-#define BST_PROTOCOL_VERSION        4u
+#define BST_PROTOCOL_VERSION        5u
 #define BST_DRIVER_VERSION          0x00010000u /* 1.0 */
 
 /* Largest message the driver will ever send (fixed part + strings). */
@@ -43,6 +44,7 @@ typedef enum _BST_EVENT_TYPE {
     BstEventProcessCreate = 1,
     BstEventProcessExit   = 2,
     BstEventTamper        = 3,
+    BstEventFileScan      = 4,  /* BST_FILE_SCAN_EVENT: async (event queue) or sync (scan port, with reply) */
 } BST_EVENT_TYPE;
 
 typedef enum _BST_TAMPER_KIND {
@@ -108,6 +110,32 @@ typedef struct _BST_TAMPER_EVENT {
     unsigned int        TargetLength;
 } BST_TAMPER_EVENT;
 
+/* File scanning. Synchronous requests (Flags & BST_SCAN_FLAG_SYNC) arrive on
+ * BST_SCAN_PORT_NAME and expect a BST_VERDICT_REPLY; the agent may read the
+ * file through a section obtained with BstCmdCreateScanSection(ScanId).
+ * Asynchronous requests (modified files, files too large to scan inline)
+ * arrive on the event port without a reply. */
+typedef enum _BST_SCAN_REASON {
+    BstScanReasonOpen    = 1,   /* opened for read */
+    BstScanReasonExecute = 2,   /* opened for execute (process image, DLL) */
+    BstScanReasonWrite   = 3,   /* closed after modification */
+    BstScanReasonLarge   = 4,   /* opened, but too large to scan inline */
+} BST_SCAN_REASON;
+
+#define BST_SCAN_FLAG_SYNC   0x00000001u
+
+typedef struct _BST_FILE_SCAN_EVENT {
+    BST_EVENT_HEADER    Header;
+    unsigned long long  ScanId;      /* sync requests: key for the section commands */
+    unsigned long long  FileSize;
+    unsigned int        Reason;      /* BST_SCAN_REASON */
+    unsigned int        ProcessId;   /* process that opened / wrote the file */
+    unsigned int        Flags;       /* BST_SCAN_FLAG_* */
+    unsigned int        Reserved;
+    unsigned int        PathOffset;  /* NT path */
+    unsigned int        PathLength;
+} BST_FILE_SCAN_EVENT;
+
 /* ------------------------------------------------------------------ */
 /* Commands: agent -> driver                                           */
 /* ------------------------------------------------------------------ */
@@ -119,6 +147,10 @@ typedef enum _BST_COMMAND_CODE {
     BstCmdProtectProcess = 4, /* in: BST_CMD_PROTECT_PROCESS,out: none */
     BstCmdGetStats       = 5, /* in: BST_COMMAND_HEADER,     out: BST_DRIVER_STATS */
     BstCmdSetVerdictMode = 6, /* in: BST_CMD_SET_VERDICT_MODE, out: none */
+    BstCmdSetScanMode    = 7, /* in: BST_CMD_SET_SCAN_MODE,  out: none */
+    BstCmdSetScanGeneration = 8, /* in: BST_CMD_SET_SCAN_GENERATION, out: none */
+    BstCmdCreateScanSection = 9, /* in: BST_CMD_SCAN_SECTION, out: BST_SCAN_SECTION_REPLY */
+    BstCmdCloseScanSection  = 10,/* in: BST_CMD_SCAN_SECTION, out: none */
 } BST_COMMAND_CODE;
 
 typedef struct _BST_COMMAND_HEADER {
@@ -143,6 +175,7 @@ typedef struct _BST_HELLO_REPLY {
 #define BST_CAP_OB_CALLBACKS     0x00000002u
 #define BST_CAP_REGISTRY_FILTER  0x00000004u
 #define BST_CAP_FILE_FILTER      0x00000008u
+#define BST_CAP_FILE_SCAN        0x00000010u
 
 typedef struct _BST_CMD_SET_PROTECTION {
     BST_COMMAND_HEADER  Header;
@@ -172,6 +205,38 @@ typedef struct _BST_CMD_SET_VERDICT_MODE {
     unsigned int        TimeoutMs;  /* 50..5000, default 1000 */
 } BST_CMD_SET_VERDICT_MODE;
 
+/* On-access / on-write file scanning. Verdicts are cached per file (stream
+ * context) until the file is modified or the generation changes. */
+#define BST_SCAN_ON_ACCESS   0x00000001u /* scan files opened for read/execute (synchronous) */
+#define BST_SCAN_ON_WRITE    0x00000002u /* report files closed after modification (asynchronous) */
+#define BST_SCAN_SCOPE_ALL   0x00000004u /* all file types; otherwise only risky extensions */
+
+typedef struct _BST_CMD_SET_SCAN_MODE {
+    BST_COMMAND_HEADER  Header;
+    unsigned int        Flags;          /* BST_SCAN_* */
+    unsigned int        TimeoutMs;      /* 100..10000, default 2000 */
+    unsigned int        MaxSyncSizeMB;  /* larger files are reported asynchronously */
+    unsigned int        Reserved;
+} BST_CMD_SET_SCAN_MODE;
+
+typedef struct _BST_CMD_SET_SCAN_GENERATION {
+    BST_COMMAND_HEADER  Header;
+    unsigned int        Generation;     /* cached verdicts of other generations are ignored */
+    unsigned int        Reserved;
+} BST_CMD_SET_SCAN_GENERATION;
+
+typedef struct _BST_CMD_SCAN_SECTION {
+    BST_COMMAND_HEADER  Header;
+    unsigned long long  ScanId;
+} BST_CMD_SCAN_SECTION;
+
+/* The section handle is valid in the agent process. The agent maps it,
+ * unmaps it, closes the handle, then sends BstCmdCloseScanSection. */
+typedef struct _BST_SCAN_SECTION_REPLY {
+    unsigned long long  SectionHandle;
+    unsigned long long  FileSize;
+} BST_SCAN_SECTION_REPLY;
+
 #define BST_VERDICT_ALLOW 0u
 #define BST_VERDICT_BLOCK 1u
 
@@ -191,6 +256,11 @@ typedef struct _BST_DRIVER_STATS {
     unsigned int        ProtectionFlags;
     unsigned int        Capabilities;
     unsigned int        ProtectedProcessCount;
+    unsigned long long  FileScansRequested;  /* synchronous scans sent to the agent */
+    unsigned long long  FileScanCacheHits;   /* opens answered from the verdict cache */
+    unsigned long long  FileScanTimeouts;
+    unsigned long long  FilesBlocked;
+    unsigned long long  FileScansQueued;     /* asynchronous (on-write / large) */
 } BST_DRIVER_STATS;
 
 #pragma pack(pop)

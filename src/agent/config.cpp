@@ -27,6 +27,11 @@ json PolicyToJson(const Policy& p) {
         {"preventionVerdicts", p.preventionVerdicts},
         {"onExecuteScan", p.onExecuteScan},
         {"syncScanMaxMB", p.syncScanMaxMB},
+        {"onAccessScan", p.onAccessScan},
+        {"onWriteScan", p.onWriteScan},
+        {"onAccessScope", p.onAccessScope},
+        {"onAccessTimeoutMs", p.onAccessTimeoutMs},
+        {"onAccessMaxMB", p.onAccessMaxMB},
         {"maxScanFileMB", p.maxScanFileMB},
         {"scanThreads", p.scanThreads},
         {"scheduledScan", p.scheduledScan},
@@ -58,6 +63,14 @@ void PolicyFromJson(const json& j, Policy& p) {
     getBool("preventionVerdicts", p.preventionVerdicts);
     getBool("onExecuteScan", p.onExecuteScan);
     getInt("syncScanMaxMB", p.syncScanMaxMB, 0, 64);
+    getBool("onAccessScan", p.onAccessScan);
+    getBool("onWriteScan", p.onWriteScan);
+    if (j.contains("onAccessScope") && j["onAccessScope"].is_string()) {
+        std::string s = j["onAccessScope"].get<std::string>();
+        if (s == "risky" || s == "all") p.onAccessScope = s;
+    }
+    getInt("onAccessTimeoutMs", p.onAccessTimeoutMs, 100, 10000);
+    getInt("onAccessMaxMB", p.onAccessMaxMB, 1, 1024);
     getInt("maxScanFileMB", p.maxScanFileMB, 1, 4096);
     getInt("scanThreads", p.scanThreads, 0, 16);
     getBool("scheduledScan", p.scheduledScan);

@@ -117,35 +117,79 @@ ScanManager::ImageVerdict ScanManager::CheckImage(const std::wstring& path, bool
     return ImageVerdict::Malicious;
 }
 
-void ScanManager::QueueImage(const std::wstring& path, uint32_t pid) {
-    if (path.empty()) return;
+void ScanManager::QueueFile(const std::wstring& path, uint32_t pid, const std::string& source) {
+    if (path.empty() || agent_.IsExcluded(path)) return;
     std::lock_guard<std::mutex> lock(execMu_);
     std::wstring key = text::Lower(path);
-    if (execPending_.count(key) || execQueue_.size() > 1000) return;
+    if (execPending_.count(key) || execQueue_.size() > 1000) return;  // bursts of writes collapse into one scan
     execPending_.insert(key);
-    execQueue_.emplace_back(path, pid);
+    BackgroundItem item;
+    item.path = path;
+    item.pid = pid;
+    item.source = source;
+    // Files reported after a write often get written again right away
+    // (installers, downloads): wait briefly so one scan covers the burst.
+    item.notBefore = std::chrono::steady_clock::now() +
+                     std::chrono::milliseconds(source == "on-write" ? 500 : 0);
+    execQueue_.push_back(std::move(item));
+    execCv_.notify_one();
+}
+
+void ScanManager::QueueDetection(const std::wstring& path, std::vector<YaraMatch> matches, uint32_t pid,
+                                 const std::string& source, bool executionBlocked) {
+    if (path.empty() || matches.empty()) return;
+    {
+        // Remember the verdict so background scans of the same file are free.
+        uint64_t key = 0;
+        if (CacheKey(path, key, nullptr)) {
+            std::lock_guard<std::mutex> lock(cacheMu_);
+            malicious_[key] = matches;
+        }
+    }
+    std::lock_guard<std::mutex> lock(execMu_);
+    BackgroundItem item;
+    item.path = path;
+    item.pid = pid;
+    item.source = source;
+    item.matches = std::move(matches);
+    item.executionBlocked = executionBlocked;
+    item.notBefore = std::chrono::steady_clock::now();
+    execQueue_.push_front(std::move(item));  // remediation goes first
     execCv_.notify_one();
 }
 
 void ScanManager::ExecWorker() {
     SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
     for (;;) {
-        std::pair<std::wstring, uint32_t> item;
+        BackgroundItem item;
         {
             std::unique_lock<std::mutex> lock(execMu_);
             execCv_.wait(lock, [&] { return stopping_ || !execQueue_.empty(); });
             if (stopping_) return;
+            auto notBefore = execQueue_.front().notBefore;
+            if (notBefore > std::chrono::steady_clock::now()) {
+                execCv_.wait_until(lock, notBefore, [&] { return stopping_; });
+                if (stopping_) return;
+                continue;  // re-check the head: remediation may have been queued in front
+            }
             item = std::move(execQueue_.front());
             execQueue_.pop_front();
         }
+        if (!item.matches.empty()) {
+            agent_.HandleMaliciousFile(item.path, item.matches, item.pid, item.source, item.executionBlocked);
+            continue;
+        }
+        uint64_t maxBytes = item.source == "on-execute"
+                                ? (512ull << 20)
+                                : static_cast<uint64_t>(agent_.CurrentPolicy()->maxScanFileMB) << 20;
         std::vector<YaraMatch> matches;
-        auto verdict = CheckImage(item.first, true, 512ull << 20, &matches);
+        auto verdict = CheckImage(item.path, true, maxBytes, &matches);
         {
             std::lock_guard<std::mutex> lock(execMu_);
-            execPending_.erase(text::Lower(item.first));
+            execPending_.erase(text::Lower(item.path));
         }
         if (verdict == ImageVerdict::Malicious)
-            agent_.HandleMaliciousFile(item.first, matches, item.second, "on-execute", false);
+            agent_.HandleMaliciousFile(item.path, matches, item.pid, item.source, false);
     }
 }
 

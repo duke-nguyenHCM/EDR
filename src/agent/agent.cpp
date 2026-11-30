@@ -170,7 +170,11 @@ void Agent::Stop() {
     ipc_.Stop();
     if (scheduler_.joinable()) scheduler_.join();
     if (ruleWatcher_.joinable()) ruleWatcher_.join();
-    if (driver_.Connected()) driver_.SetVerdictMode(false, 0);
+    if (driver_.Connected()) {
+        driver_.SetVerdictMode(false, 0);
+        driver_.SetScanMode(0, 0, 0);
+    }
+    if (fileScan_) fileScan_->Stop();
     driver_.Disconnect();
     etw_.Stop();
     pipeCv_.notify_all();
@@ -260,6 +264,11 @@ bool Agent::ConnectDriver() {
                   });
     driverConnected_ = true;
     ApplyDriverPolicy();
+    if (hello.Capabilities & BST_CAP_FILE_SCAN) {
+        std::string scanErr;
+        if (!fileScan_) fileScan_ = std::make_unique<FileScanService>(*this);
+        if (!fileScan_->Start(&scanErr)) LOGW("on-access scanning unavailable: %s", scanErr.c_str());
+    }
     if (etw_.Running()) etw_.Stop();
     LOGI("kernel sensor connected (driver 0x%08X, capabilities 0x%X)", hello.DriverVersion, hello.Capabilities);
     if (onControlsChanged_) onControlsChanged_();
@@ -274,11 +283,21 @@ void Agent::ApplyDriverPolicy() {
     if (!driver_.SetProtection(flags, !maintenance)) LOGW("failed to apply tamper protection flags");
     bool verdicts = policy->preventionVerdicts && !maintenance;
     driver_.SetVerdictMode(verdicts, kVerdictTimeoutMs);
-    LOGI("driver policy: protection 0x%X, prevention verdicts %s", flags, verdicts ? "on" : "off");
+    // On-access scanning blocks opens, so it pauses during maintenance like
+    // prevention verdicts; on-write scanning only reports and keeps running.
+    uint32_t scanFlags = 0;
+    if (policy->onAccessScan && !maintenance) scanFlags |= BST_SCAN_ON_ACCESS;
+    if (policy->onWriteScan) scanFlags |= BST_SCAN_ON_WRITE;
+    if (policy->onAccessScope == "all") scanFlags |= BST_SCAN_SCOPE_ALL;
+    driver_.SetScanGeneration(scanGeneration_.load());
+    driver_.SetScanMode(scanFlags, policy->onAccessTimeoutMs, policy->onAccessMaxMB);
+    LOGI("driver policy: protection 0x%X, prevention verdicts %s, file scanning 0x%X", flags, verdicts ? "on" : "off",
+         scanFlags);
 }
 
 void Agent::OnDriverDisconnected() {
     LOGW("kernel sensor disconnected");
+    if (fileScan_) fileScan_->Stop();
     driver_.Disconnect();
     driverConnected_ = false;
     if (!etw_.Running()) {
@@ -470,6 +489,14 @@ void Agent::HandleExit(const RawEvent& ev) {
     processes_.MarkExited(ev.pid, ev.createTime, win::NowUnixMs());
 }
 
+// Asynchronous file scan requests from the driver: files closed after a
+// write, and files opened while too large to scan inline.
+void Agent::HandleFileScanEvent(const RawEvent& ev) {
+    std::wstring path = paths_.ToDos(ev.filePath);
+    const char* source = ev.scanReason == BstScanReasonWrite ? "on-write" : "on-access";
+    scanner_->QueueFile(path, ev.pid, source);
+}
+
 void Agent::HandleTamper(const RawEvent& ev) {
     static const char* kNames[] = {"",
                                    "Attempt to terminate or inject into the Bastion agent",
@@ -541,6 +568,9 @@ void Agent::PipelineLoop() {
                         break;
                     case RawEvent::Type::Tamper:
                         HandleTamper(ev);
+                        break;
+                    case RawEvent::Type::FileScan:
+                        HandleFileScanEvent(ev);
                         break;
                 }
             } catch (const std::exception& e) {
@@ -687,6 +717,11 @@ void Agent::LoadRules() {
     }
     LOGI("sigma: %zu of %zu rules active", supported, total);
     yara_.Load({{paths.builtinYara, true}, {paths.customYara, false}}, policy->disabledYaraRules);
+    // New rules invalidate every cached on-access verdict in the driver. A
+    // value unrelated to earlier agent runs avoids trusting their verdicts.
+    uint32_t generation = static_cast<uint32_t>(GetTickCount64() ^ (yara_.Generation() * 0x9E3779B97F4A7C15ull));
+    scanGeneration_ = generation == 0 ? 1 : generation;
+    if (driverConnected_) driver_.SetScanGeneration(scanGeneration_.load());
     Broadcast("rules", json{{"sigma", supported}, {"yara", yara_.RuleCount()}});
 }
 
@@ -818,7 +853,13 @@ json Agent::StatusJson() {
             driver["verdictTimeouts"] = stats.VerdictTimeouts;
             driver["queueDepth"] = stats.QueueDepth;
             driver["capabilities"] = stats.Capabilities;
+            driver["fileScansRequested"] = stats.FileScansRequested;
+            driver["fileScanCacheHits"] = stats.FileScanCacheHits;
+            driver["fileScanTimeouts"] = stats.FileScanTimeouts;
+            driver["filesBlocked"] = stats.FilesBlocked;
+            driver["fileScansQueued"] = stats.FileScansQueued;
         }
+        if (fileScan_) driver["onAccess"] = fileScan_->Stats();
     }
     std::string sensor = driverConnected_ ? "kernel" : (etw_.Running() ? "etw" : "none");
     int64_t now = win::NowUnixMs();

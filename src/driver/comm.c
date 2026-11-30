@@ -7,6 +7,10 @@
  * queue and delivers messages with FltSendMessage. While the agent is not
  * connected events are retained (bounded, oldest dropped first) so the agent
  * receives a backlog after a restart.
+ *
+ * A second port (BST_SCAN_PORT_NAME) carries synchronous file scan requests
+ * so that scans can never delay process events and verdicts. Both ports
+ * accept only the trusted agent and share the command dispatcher.
  */
 #include "driver.h"
 
@@ -14,6 +18,10 @@ static NTSTATUS BstPortConnect(_In_ PFLT_PORT ClientPort, _In_opt_ PVOID ServerP
                                _In_reads_bytes_opt_(SizeOfContext) PVOID ConnectionContext,
                                _In_ ULONG SizeOfContext, _Outptr_result_maybenull_ PVOID *ConnectionCookie);
 static VOID     BstPortDisconnect(_In_opt_ PVOID ConnectionCookie);
+static NTSTATUS BstScanPortConnect(_In_ PFLT_PORT ClientPort, _In_opt_ PVOID ServerPortCookie,
+                                   _In_reads_bytes_opt_(SizeOfContext) PVOID ConnectionContext,
+                                   _In_ ULONG SizeOfContext, _Outptr_result_maybenull_ PVOID *ConnectionCookie);
+static VOID     BstScanPortDisconnect(_In_opt_ PVOID ConnectionCookie);
 static NTSTATUS BstPortMessage(_In_opt_ PVOID PortCookie,
                                _In_reads_bytes_opt_(InputBufferLength) PVOID InputBuffer,
                                _In_ ULONG InputBufferLength,
@@ -186,9 +194,28 @@ NTSTATUS BstCommInitialize(VOID)
         return status;
     }
 
+    /* Scan port: optional; without it the driver simply never blocks opens. */
+    status = FltBuildDefaultSecurityDescriptor(&sd, FLT_PORT_ALL_ACCESS);
+    if (NT_SUCCESS(status)) {
+        RtlInitUnicodeString(&portName, BST_SCAN_PORT_NAME);
+        InitializeObjectAttributes(&oa, &portName, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, sd);
+        status = FltCreateCommunicationPort(g_Bst.Filter, &g_Bst.ScanServerPort, &oa, NULL,
+                                            BstScanPortConnect, BstScanPortDisconnect, BstPortMessage, 1);
+        FltFreeSecurityDescriptor(sd);
+        if (!NT_SUCCESS(status)) {
+            BST_ERR("scan port creation failed 0x%08X", status);
+            g_Bst.ScanServerPort = NULL;
+            g_Bst.Capabilities &= ~BST_CAP_FILE_SCAN;
+        }
+    }
+
     status = PsCreateSystemThread(&threadHandle, THREAD_ALL_ACCESS, NULL, NULL, NULL,
                                   BstWorkerRoutine, NULL);
     if (!NT_SUCCESS(status)) {
+        if (g_Bst.ScanServerPort != NULL) {
+            FltCloseCommunicationPort(g_Bst.ScanServerPort);
+            g_Bst.ScanServerPort = NULL;
+        }
         FltCloseCommunicationPort(g_Bst.ServerPort);
         g_Bst.ServerPort = NULL;
         return status;
@@ -199,6 +226,10 @@ NTSTATUS BstCommInitialize(VOID)
     if (!NT_SUCCESS(status)) {
         /* The thread is running but we cannot wait for it; signal stop and bail. */
         KeSetEvent(&g_Bst.StopEvent, IO_NO_INCREMENT, FALSE);
+        if (g_Bst.ScanServerPort != NULL) {
+            FltCloseCommunicationPort(g_Bst.ScanServerPort);
+            g_Bst.ScanServerPort = NULL;
+        }
         FltCloseCommunicationPort(g_Bst.ServerPort);
         g_Bst.ServerPort = NULL;
         return status;
@@ -208,6 +239,10 @@ NTSTATUS BstCommInitialize(VOID)
 
 VOID BstCommShutdown(VOID)
 {
+    if (g_Bst.ScanServerPort != NULL) {
+        FltCloseCommunicationPort(g_Bst.ScanServerPort);
+        g_Bst.ScanServerPort = NULL;
+    }
     if (g_Bst.ServerPort != NULL) {
         FltCloseCommunicationPort(g_Bst.ServerPort);
         g_Bst.ServerPort = NULL;
@@ -307,7 +342,37 @@ static VOID BstPortDisconnect(_In_opt_ PVOID ConnectionCookie)
     /* The agent stays protected until its process exits. Verdicts are tied to
      * the session: a reconnecting agent re-enables them explicitly. */
     InterlockedExchange(&g_Bst.VerdictEnabled, 0);
+    InterlockedExchange(&g_Bst.ScanFlags, 0);
     g_Bst.ClientProcessId = NULL;
+}
+
+static NTSTATUS BstScanPortConnect(_In_ PFLT_PORT ClientPort, _In_opt_ PVOID ServerPortCookie,
+                                   _In_reads_bytes_opt_(SizeOfContext) PVOID ConnectionContext,
+                                   _In_ ULONG SizeOfContext, _Outptr_result_maybenull_ PVOID *ConnectionCookie)
+{
+    HANDLE pid = PsGetCurrentProcessId();
+
+    UNREFERENCED_PARAMETER(ServerPortCookie);
+    UNREFERENCED_PARAMETER(ConnectionContext);
+    UNREFERENCED_PARAMETER(SizeOfContext);
+    *ConnectionCookie = NULL;
+
+    /* Only the agent instance that holds the main port may scan. */
+    if (g_Bst.ClientPort == NULL || pid != g_Bst.ClientProcessId) {
+        BST_ERR("rejected scan client pid %u", (ULONG)(ULONG_PTR)pid);
+        return STATUS_ACCESS_DENIED;
+    }
+    g_Bst.ScanClientPort = ClientPort;
+    BST_LOG("scan client connected, pid %u", (ULONG)(ULONG_PTR)pid);
+    return STATUS_SUCCESS;
+}
+
+static VOID BstScanPortDisconnect(_In_opt_ PVOID ConnectionCookie)
+{
+    UNREFERENCED_PARAMETER(ConnectionCookie);
+    FltCloseClientPort(g_Bst.Filter, &g_Bst.ScanClientPort);
+    BstScanClientDisconnected();
+    BST_LOG("scan client disconnected");
 }
 
 static NTSTATUS BstHandleCommand(_In_reads_bytes_(InputLength) PUCHAR Input, _In_ ULONG InputLength,
@@ -382,6 +447,61 @@ static NTSTATUS BstHandleCommand(_In_reads_bytes_(InputLength) PUCHAR Input, _In
         return STATUS_SUCCESS;
     }
 
+    case BstCmdSetScanMode: {
+        BST_CMD_SET_SCAN_MODE *cmd = (BST_CMD_SET_SCAN_MODE *)Input;
+        ULONG timeout;
+        ULONG maxMb;
+        if (InputLength < sizeof(*cmd)) {
+            return STATUS_INVALID_PARAMETER;
+        }
+        timeout = cmd->TimeoutMs == 0 ? 2000 : cmd->TimeoutMs;
+        timeout = max(100UL, min(timeout, 10000UL));
+        maxMb = cmd->MaxSyncSizeMB == 0 ? 16 : min(cmd->MaxSyncSizeMB, 1024UL);
+        InterlockedExchange(&g_Bst.ScanTimeoutMs, (LONG)timeout);
+        InterlockedExchange(&g_Bst.ScanMaxSyncMB, (LONG)maxMb);
+        InterlockedExchange(&g_Bst.ScanConsecutiveTimeouts, 0);
+        InterlockedExchange64(&g_Bst.ScanSuspendedUntil, 0);
+        InterlockedExchange(&g_Bst.ScanFlags,
+                            (LONG)(cmd->Flags & (BST_SCAN_ON_ACCESS | BST_SCAN_ON_WRITE | BST_SCAN_SCOPE_ALL)));
+        BST_LOG("scan mode 0x%X, timeout %u ms, inline limit %u MB", cmd->Flags, timeout, maxMb);
+        return STATUS_SUCCESS;
+    }
+
+    case BstCmdSetScanGeneration: {
+        BST_CMD_SET_SCAN_GENERATION *cmd = (BST_CMD_SET_SCAN_GENERATION *)Input;
+        if (InputLength < sizeof(*cmd)) {
+            return STATUS_INVALID_PARAMETER;
+        }
+        InterlockedExchange(&g_Bst.ScanGeneration, (LONG)cmd->Generation);
+        return STATUS_SUCCESS;
+    }
+
+    case BstCmdCreateScanSection: {
+        BST_CMD_SCAN_SECTION *cmd = (BST_CMD_SCAN_SECTION *)Input;
+        BST_SCAN_SECTION_REPLY reply;
+        NTSTATUS status;
+        if (InputLength < sizeof(*cmd)) {
+            return STATUS_INVALID_PARAMETER;
+        }
+        if (Output == NULL || OutputLength < sizeof(reply)) {
+            return STATUS_BUFFER_TOO_SMALL;
+        }
+        status = BstScanCreateSection(cmd->ScanId, &reply);
+        if (NT_SUCCESS(status)) {
+            RtlCopyMemory(Output, &reply, sizeof(reply));
+            *Returned = sizeof(reply);
+        }
+        return status;
+    }
+
+    case BstCmdCloseScanSection: {
+        BST_CMD_SCAN_SECTION *cmd = (BST_CMD_SCAN_SECTION *)Input;
+        if (InputLength < sizeof(*cmd)) {
+            return STATUS_INVALID_PARAMETER;
+        }
+        return BstScanCloseSection(cmd->ScanId);
+    }
+
     case BstCmdGetStats: {
         BST_DRIVER_STATS stats;
         if (Output == NULL || OutputLength < sizeof(stats)) {
@@ -398,6 +518,11 @@ static NTSTATUS BstHandleCommand(_In_reads_bytes_(InputLength) PUCHAR Input, _In
         stats.ProtectionFlags = (unsigned int)g_Bst.ProtectionFlags;
         stats.Capabilities = g_Bst.Capabilities;
         stats.ProtectedProcessCount = BstProtectedPidCount();
+        stats.FileScansRequested = (unsigned long long)g_Bst.FileScansRequested;
+        stats.FileScanCacheHits = (unsigned long long)g_Bst.FileScanCacheHits;
+        stats.FileScanTimeouts = (unsigned long long)g_Bst.FileScanTimeouts;
+        stats.FilesBlocked = (unsigned long long)g_Bst.FilesBlocked;
+        stats.FileScansQueued = (unsigned long long)g_Bst.FileScansQueued;
         RtlCopyMemory(Output, &stats, sizeof(stats));
         *Returned = sizeof(stats);
         return STATUS_SUCCESS;
@@ -416,7 +541,7 @@ static NTSTATUS BstPortMessage(_In_opt_ PVOID PortCookie,
                                _Out_ PULONG ReturnOutputBufferLength)
 {
     UCHAR input[64];
-    UCHAR output[64];
+    UCHAR output[sizeof(BST_DRIVER_STATS) + 16];
     ULONG returned = 0;
     NTSTATUS status;
     BST_COMMAND_HEADER *header;

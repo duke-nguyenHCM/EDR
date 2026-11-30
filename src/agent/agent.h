@@ -20,6 +20,7 @@
 #include "driver_client.h"
 #include "enrich.h"
 #include "etw_monitor.h"
+#include "file_scan_service.h"
 #include "ipc_server.h"
 #include "process_table.h"
 #include "raw_event.h"
@@ -92,6 +93,7 @@ private:
     void PipelineLoop();
     void HandleTamper(const RawEvent& ev);
     void HandleExit(const RawEvent& ev);
+    void HandleFileScanEvent(const RawEvent& ev);
 
     // ---- rules
     void LoadRules();
@@ -122,6 +124,8 @@ private:
     EtwProcessMonitor etw_;
     Remediator remediator_;
     std::unique_ptr<ScanManager> scanner_;
+    std::unique_ptr<FileScanService> fileScan_;
+    std::atomic<uint32_t> scanGeneration_{1};   // driver verdict cache generation
     IpcServer ipc_;
 
     mutable std::mutex rulesMu_;

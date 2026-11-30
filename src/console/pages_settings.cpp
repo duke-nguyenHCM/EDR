@@ -107,10 +107,32 @@ private:
 
     float EppCard(UI& ui, Rect r, const json& policy) {
         float x = r.x + 20, w = r.w - 40;
-        float h = 76 + 340;
+        float h = 76 + 580;
         r.h = h;
         ui.Card(r);
         float y = r.y + CardHeader(ui, r, icon::kScan, L"File protection (EPP)", L"YARA scanning of files and executables");
+
+        float descW0 = w - 60;
+        float rh0 = RowLabel(ui, x, y, descW0, L"Scan files when opened or loaded",
+                             L"Real-time protection: unknown files are scanned before a program can read or run "
+                             L"them. Unchanged files are not scanned again.");
+        bool onAccess = policy.value("onAccessScan", true);
+        if (ui.Toggle(MakeId("set-onaccess"), x + w - 40, y, onAccess)) Apply(json{{"onAccessScan", onAccess}});
+        y += rh0;
+
+        rh0 = RowLabel(ui, x, y, descW0, L"Scan files after they are written",
+                       L"New and changed files are scanned in the background as soon as they are saved.");
+        bool onWrite = policy.value("onWriteScan", true);
+        if (ui.Toggle(MakeId("set-onwrite"), x + w - 40, y, onWrite)) Apply(json{{"onWriteScan", onWrite}});
+        y += rh0;
+
+        y += RowLabel(ui, x, y, w, L"Real-time scan scope",
+                      L"Risky types: programs, scripts, documents and archives. All files costs more.");
+        bool allTypes = S(policy, "onAccessScope") == "all";
+        int sc = ui.Segmented(MakeId("set-scope"), Rect{x, y, std::min(w, 300.0f), 34}, {L"Risky types", L"All files"},
+                              allTypes ? 1 : 0);
+        if (sc >= 0 && (sc == 1) != allTypes) Apply(json{{"onAccessScope", sc == 1 ? "all" : "risky"}});
+        y += 50;
 
         float descW = w - 60;
         float rh = RowLabel(ui, x, y, descW, L"On-execute scanning",
@@ -320,7 +342,7 @@ private:
 
     float AgentCard(UI& ui, Rect r, const json& st, const json& policy) {
         float x = r.x + 20, w = r.w - 40;
-        float h = 76 + 380;
+        float h = 76 + 436;
         r.h = h;
         ui.Card(r);
         float y = r.y + CardHeader(ui, r, icon::kChip, L"Agent", L"Sensor health and data retention");
@@ -347,6 +369,9 @@ private:
             kv(L"Events delivered / dropped", std::to_wstring(I(d, "eventsSent")) + L" / " + std::to_wstring(I(d, "eventsDropped")));
             kv(L"Tamper attempts blocked", std::to_wstring(I(d, "tamperBlocked")));
             kv(L"Verdict timeouts", std::to_wstring(I(d, "verdictTimeouts")));
+            kv(L"Real-time file scans / cached", std::to_wstring(I(d, "fileScansRequested")) + L" / " +
+                                                     std::to_wstring(I(d, "fileScanCacheHits")));
+            kv(L"Files blocked on access", std::to_wstring(I(d, "filesBlocked")));
         } else {
             TextStyle ts;
             ts.size = 12.0f;

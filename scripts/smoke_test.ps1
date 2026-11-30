@@ -8,6 +8,8 @@
       * EPP: the EICAR test file is detected and deleted
       * EDR: the built-in test rule fires on a test process
       * custom YARA and Sigma rules can be imported and take effect
+      * real-time scanning: infected files are deleted after they are written,
+        cannot be read or loaded as a DLL, and unchanged files are not rescanned
       * tamper protection cannot be disabled without the passphrase
       * the console starts
       * uninstall is refused with a wrong passphrase and succeeds with the right one
@@ -74,6 +76,14 @@ function Get-TamperAlerts {
     $lines = @(Get-Content $file | Where-Object { $_ -match '"engine":"tamper"' })
     foreach ($l in $lines) { Write-Host "  tamper alert: $l" -ForegroundColor Yellow }
     return $lines
+}
+
+# Counters of the kernel's on-access scanning, from `bastionctl status`.
+function Get-ScanCounters {
+    $out = & $Ctl status 2>&1 | Out-String
+    $m = [regex]::Match($out, "File scans\s*:\s*(\d+) on access, (\d+) cache hits")
+    if (-not $m.Success) { return [pscustomobject]@{ Scans = -1; Hits = -1 } }
+    return [pscustomobject]@{ Scans = [long]$m.Groups[1].Value; Hits = [long]$m.Groups[2].Value }
 }
 
 function Save-Logs {
@@ -163,6 +173,68 @@ level: medium
     Check "custom Sigma rule detection" $sigma
     $p.WaitForExit(10000) | Out-Null
     Check "medium-level rule only alerts (process not killed)" ($p.HasExited -and $p.ExitCode -eq 0) "exit $($p.ExitCode)"
+
+    # ------------------------------------------------------------------ real-time scanning
+    Write-Host "==> Real-time scanning" -ForegroundColor Cyan
+    # EICAR test file, built from hex so this script is never detected itself.
+    $eicarHex = "58354F2150254041505B345C505A58353428505E2937434329377D2445494341522D5354414E44" +
+                "4152442D414E544956495255532D544553542D46494C452124482B482A"
+    $eicar = [byte[]]::new($eicarHex.Length / 2)
+    for ($i = 0; $i -lt $eicar.Length; $i++) { $eicar[$i] = [Convert]::ToByte($eicarHex.Substring($i * 2, 2), 16) }
+
+    # On-write: a file is scanned and deleted as soon as it is closed.
+    $onWrite = Join-Path $WorkDir "onwrite-test.com"
+    [IO.File]::WriteAllBytes($onWrite, $eicar)
+    Check "on-write: infected file deleted after it is written" (Wait-Until { -not (Test-Path $onWrite) } 15)
+    Check "on-write: threat recorded" (Wait-Until { (& $Ctl threats 2>&1 | Out-String) -match "onwrite-test\.com" } 10)
+
+    # On-access: with on-write scanning off, the file survives until it is opened.
+    Invoke-Ctl policy set onWriteScan=false | Out-Null
+    try {
+        $onAccess = Join-Path $WorkDir "onaccess-test.com"
+        [IO.File]::WriteAllBytes($onAccess, $eicar)
+        $readBlocked = $false
+        try {
+            [IO.File]::ReadAllBytes($onAccess) | Out-Null
+        } catch {
+            $readBlocked = $true
+            Write-Host "  read refused as expected: $($_.Exception.InnerException.Message)"
+        }
+        Check "on-access: reading an infected file fails" $readBlocked
+        Check "on-access: infected file deleted" (Wait-Until { -not (Test-Path $onAccess) } 15)
+
+        # DLL load: a copy of a system DLL carrying the custom YARA marker.
+        Add-Type -Namespace BstSmoke -Name Native -MemberDefinition @'
+[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+public static extern IntPtr LoadLibraryExW(string path, IntPtr file, uint flags);
+[DllImport("kernel32.dll")]
+public static extern bool FreeLibrary(IntPtr module);
+'@
+        $dll = Join-Path $WorkDir "ci-marked.dll"
+        $dllBytes = [IO.File]::ReadAllBytes("$env:SystemRoot\System32\version.dll")
+        [IO.File]::WriteAllBytes($dll, [byte[]]($dllBytes + [Text.Encoding]::ASCII.GetBytes($marker)))
+        $module = [BstSmoke.Native]::LoadLibraryExW($dll, [IntPtr]::Zero, 0)
+        $loadError = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+        if ($module -ne [IntPtr]::Zero) { [BstSmoke.Native]::FreeLibrary($module) | Out-Null }
+        Check "on-access: loading an infected DLL fails" ($module -eq [IntPtr]::Zero) "LoadLibrary error $loadError"
+        Check "on-access: infected DLL deleted" (Wait-Until { -not (Test-Path $dll) } 15)
+
+        # Verdict cache: an unchanged file is scanned once, then answered from the cache.
+        $clean = Join-Path $WorkDir "ci-clean.js"
+        Set-Content -Path $clean -Encoding ascii -Value "var bastionSmoke = 1;"
+        [IO.File]::ReadAllBytes($clean) | Out-Null
+        $before = Get-ScanCounters
+        for ($i = 0; $i -lt 200; $i++) { [IO.File]::ReadAllBytes($clean) | Out-Null }
+        $after = Get-ScanCounters
+        $hits = $after.Hits - $before.Hits
+        $scans = $after.Scans - $before.Scans
+        # Other processes on the machine open files too, so the scan count is a bound, not an exact value.
+        Check "verdict cache: repeated opens are answered from the cache" ($before.Hits -ge 0 -and $hits -ge 190 -and $scans -lt 100) "cache hits +$hits, scans +$scans"
+
+        & (Join-Path $PSScriptRoot "bench_onaccess.ps1") -Ctl $Ctl -Dir (Join-Path $WorkDir "bench")
+    } finally {
+        Invoke-Ctl policy set onWriteScan=true | Out-Null
+    }
 
     # ------------------------------------------------------------------ tamper protection
     Invoke-Ctl tamper off --passphrase wrong-passphrase | Out-Null

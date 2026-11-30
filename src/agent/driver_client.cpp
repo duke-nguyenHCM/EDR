@@ -91,6 +91,18 @@ bool ParseDriverEvent(const uint8_t* data, size_t size, RawEvent& ev) {
             ev.access = te.DesiredAccess;
             return ReadString(data, size, te.TargetOffset, te.TargetLength, ev.target);
         }
+        case BstEventFileScan: {
+            if (size < sizeof(BST_FILE_SCAN_EVENT)) return false;
+            BST_FILE_SCAN_EVENT fs;
+            std::memcpy(&fs, data, sizeof(fs));
+            ev.type = RawEvent::Type::FileScan;
+            ev.scanId = fs.ScanId;
+            ev.fileSize = fs.FileSize;
+            ev.scanReason = fs.Reason;
+            ev.scanFlags = fs.Flags;
+            ev.pid = fs.ProcessId;
+            return ReadString(data, size, fs.PathOffset, fs.PathLength, ev.filePath) && !ev.filePath.empty();
+        }
         default:
             return false;
     }
@@ -294,6 +306,24 @@ bool DriverClient::ProtectProcess(uint32_t pid, bool protect) {
     cmd.Header.Size = sizeof(cmd);
     cmd.ProcessId = pid;
     cmd.Protect = protect ? 1 : 0;
+    return Send(&cmd, sizeof(cmd), nullptr, 0, nullptr);
+}
+
+bool DriverClient::SetScanMode(uint32_t flags, uint32_t timeoutMs, uint32_t maxSyncSizeMB) {
+    BST_CMD_SET_SCAN_MODE cmd{};
+    cmd.Header.Command = BstCmdSetScanMode;
+    cmd.Header.Size = sizeof(cmd);
+    cmd.Flags = flags;
+    cmd.TimeoutMs = timeoutMs;
+    cmd.MaxSyncSizeMB = maxSyncSizeMB;
+    return Send(&cmd, sizeof(cmd), nullptr, 0, nullptr);
+}
+
+bool DriverClient::SetScanGeneration(uint32_t generation) {
+    BST_CMD_SET_SCAN_GENERATION cmd{};
+    cmd.Header.Command = BstCmdSetScanGeneration;
+    cmd.Header.Size = sizeof(cmd);
+    cmd.Generation = generation;
     return Send(&cmd, sizeof(cmd), nullptr, 0, nullptr);
 }
 

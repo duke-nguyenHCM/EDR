@@ -186,6 +186,43 @@ YaraLoadReport YaraEngine::LastReport() const {
     return report_;
 }
 
+namespace {
+
+// No C++ objects with destructors here: required for __try (MSVC).
+int ScanMemoryGuarded(YR_RULES* rules, const uint8_t* data, size_t size, void* context, int timeoutSec) {
+#ifdef _MSC_VER
+    __try {
+        return yr_rules_scan_mem(rules, data, size, SCAN_FLAGS_REPORT_RULES_MATCHING, ScanCallback, context,
+                                 timeoutSec);
+    } __except (GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ? EXCEPTION_EXECUTE_HANDLER
+                                                               : EXCEPTION_CONTINUE_SEARCH) {
+        return -1;
+    }
+#else
+    return yr_rules_scan_mem(rules, data, size, SCAN_FLAGS_REPORT_RULES_MATCHING, ScanCallback, context, timeoutSec);
+#endif
+}
+
+}  // namespace
+
+bool YaraEngine::ScanMemory(const uint8_t* data, size_t size, int timeoutSec, std::vector<YaraMatch>& matches,
+                            std::string* error) const {
+    matches.clear();
+    auto rules = Current();
+    if (!rules || size == 0) return true;
+    ScanContext ctx{&matches};
+    int rc = ScanMemoryGuarded(rules.get(), data, size, &ctx, timeoutSec);
+    if (rc == -1) {
+        if (error) *error = "in-page error while reading the file";
+        return false;
+    }
+    if (rc != ERROR_SUCCESS) {
+        if (error) *error = rc == ERROR_SCAN_TIMEOUT ? "scan timeout" : "yara error " + std::to_string(rc);
+        return rc == ERROR_SCAN_TIMEOUT && !matches.empty();
+    }
+    return true;
+}
+
 bool YaraEngine::ScanFile(const std::wstring& path, int timeoutSec, std::vector<YaraMatch>& matches,
                           std::string* error) const {
     matches.clear();

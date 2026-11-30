@@ -5,7 +5,7 @@
 Bastion is a compact, business-class **EDR + EPP** agent for **Windows 10 and Windows 11 (x64)**, written in C/C++.
 
 * **EDR**: a kernel sensor reports every new process. The agent evaluates **Sigma** rules against the process and its lineage, and in *Protect* mode **blocks** the process before it runs or **kills** it. Operators can kill any process or process tree from the console or CLI.
-* **EPP**: **YARA** scanning of files: on-demand (quick/full/custom), scheduled, and on-execute (programs are scanned when they start). Detected files are **deleted**.
+* **EPP**: **YARA** scanning of files: real-time (files are scanned when opened, when a DLL is loaded and after they are written, with a per-file verdict cache so unchanged files are never rescanned), on-execute, on-demand (quick/full/custom) and scheduled. Detected files are **deleted**.
 * **Self-protection**: a minifilter driver protects the agent process, its files and its registry keys, and refuses to unload. Malware running as administrator cannot simply kill or disable the product.
 * **Management console**: a native Windows UI (Direct2D/DirectWrite, dark theme) with dashboard, threats, activity, scans, rules and settings, plus a scriptable CLI (`bastionctl`).
 * **MSI** installer (WiX v5) that installs the driver, service, console, CLI and rules, and supports silent deployment.

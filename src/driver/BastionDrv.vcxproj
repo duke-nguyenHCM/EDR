@@ -79,6 +79,7 @@
     <ClCompile Include="process.c" />
     <ClCompile Include="protect.c" />
     <ClCompile Include="registry.c" />
+    <ClCompile Include="scan.c" />
     <ClCompile Include="util.c" />
   </ItemGroup>
   <ItemGroup>

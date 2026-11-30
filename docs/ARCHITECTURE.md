@@ -79,6 +79,23 @@ Only one client may connect to `\BastionPort` at a time, and the driver verifies
 
 An administrator therefore cannot copy the agent binary elsewhere, start it by hand and take over the port. `DevMode=1`, set with the MSI property `DEV_MODE=1`, relaxes check 2 for development machines only.
 
+### Real-time file scanning
+
+The minifilter also drives on-access and on-write scanning (`src/driver/scan.c`). The design follows Microsoft's AvScan minifilter sample.
+
+* **On-access.** A user-mode open for read or execute of a file whose content has no current verdict waits in post-create for the agent's verdict. Opens for execute cover programs and DLLs, which the loader opens with execute access before mapping them.
+  * The request goes over a second port, `\BastionScanPort`, so file scans never delay process events or verdicts. Only the agent instance holding the main port may connect to it.
+  * The agent reads the file through a read-only section that the driver creates for it with `FltCreateSectionForDataScan`. It never reopens the file, which avoids sharing violations and recursion. If no section can be created, the agent reads the file by path; its own opens are exempt from scanning.
+  * An infected file fails to open with `STATUS_VIRUS_INFECTED`, and the agent deletes it in the background.
+* **On-write.** When a handle that modified a file is cleaned up (`IRP_MJ_CLEANUP` with `FO_FILE_MODIFIED`), the file is reported through the event queue. The writer never waits. The agent merges bursts of writes and scans the file about 500 ms later at background priority.
+* **Verdict cache.** Each file has a stream context holding its verdict and the rule generation it was made with.
+  * Any write (`IRP_MJ_WRITE`, including paging writes through mapped views) or size change marks it modified.
+  * A rule reload changes the generation, which invalidates every verdict at once without walking the contexts.
+  * A repeat open of an unchanged file costs one context lookup. Concurrent opens of a file being scanned wait for that one scan.
+* **Scope.** By default (`onAccessScope = risky`) only file types that can carry code or exploits are scanned: programs and libraries, scripts, shortcuts, Office documents, PDF, archives and disk images. The extension is checked on the raw name in pre-create, so other opens cost no name query. `all` scans every file type.
+* **Fail open.** Opens are allowed when the agent is not connected, on timeout (`onAccessTimeoutMs`, default 2 s), when 128 scans are already in flight, and for 30 s after 3 consecutive timeouts. Files larger than `onAccessMaxMB` (default 16 MB) open at once and are scanned asynchronously.
+* **Exempt.** Kernel-mode callers, the agent, paging files, directories, alternate data streams and the product's own folders are never scanned.
+
 ## Agent service
 
 ```
@@ -121,6 +138,8 @@ A typical process event is evaluated against all built-in rules in microseconds 
 | Sigma rule with level ≥ `responseLevel` (default *high*) | **Block** the process before it runs (verdict) or **kill** it (asynchronous path) | Alert |
 | Sigma rule below `responseLevel` | Alert | Alert |
 | YARA match on the process image (on-execute) | **Block or kill**, then **delete** the file | **Block or kill**, then **delete** the file |
+| YARA match when a file is opened or loaded (on-access) | The open or DLL load **fails**, then the file is **deleted** | Same |
+| YARA match after a file is written (on-write) | Kill processes running the file, **delete** the file | Same |
 | YARA match during a scan | Kill processes running the file, **delete** the file | Same |
 
 YARA detections are always remediated: the EPP deletes detected files, as specified. Paths in the policy's `exclusions` are never scanned or remediated.
@@ -130,6 +149,7 @@ If a file cannot be deleted because it is locked, the agent schedules deletion a
 ### File scanning (EPP)
 
 * **On-execute.** Every new process image is checked. Images up to `syncScanMaxMB` (default 4 MB) that are not already cached are scanned inline, so a malicious program is blocked before it runs. Larger images run and are scanned in the background; if they match, the process is killed and the file deleted.
+* **On-access and on-write.** Files are scanned when opened or loaded, and after they are written. See [Real-time file scanning](#real-time-file-scanning). The `FileScanService` answers synchronous requests on a pool of half the logical cores (2 to 8 threads).
 * **On-demand.** There are three kinds:
   * *Quick*: running process images, user Desktop/Downloads/Temp/AppData, Startup folders, `%ProgramData%`, `%SystemRoot%\Temp` and `%SystemRoot%\Tasks`.
   * *Full*: all fixed drives.
@@ -217,7 +237,8 @@ The console shows the sensor state and the reason. The agent retries the driver 
 * **Passphrase.** With no passphrase set, any elevated administrator can turn off tamper protection through the trusted console or CLI, by design. Set a passphrase for managed deployments.
 * **Telemetry scope.** Only process creation is monitored, as specified. File, registry and network telemetry and memory scanning are not collected. Sigma rules for other log sources load but are marked unsupported.
 * **Unavailable fields.** `CurrentDirectory` and `Imphash` are not available, because reading another process's PEB is avoided for performance and stability. Rules that need them never match on those fields.
-* **On-execute scan coverage.** The scan covers the process image, not DLLs loaded later or scripts passed to interpreters. Script content is covered by Sigma command-line rules and by on-demand scans.
+* **Real-time scan coverage.** With the default *risky* scope, files with other extensions are scanned only by on-demand and scheduled scans, or when renamed to a risky type and opened. Kernel-mode readers and writers are not scanned; this includes files written by remote clients over SMB, which are caught when opened locally. Scripts passed inline on a command line are covered by Sigma rules, not YARA.
+* **Fail open.** On-access scanning allows an open when the agent cannot answer in time. Malware that keeps the agent busy could get a file opened unscanned; the file is still scanned after it is written and by scheduled scans.
 * **Timeouts.** When the agent is overloaded and a verdict times out, the process starts and is killed afterwards if it should have been blocked.
 * **Signing.** Production deployment needs an attestation-signed driver; see [INSTALL.md](INSTALL.md).
 
@@ -226,7 +247,9 @@ The console shows the sensor state and the reason. The agent retries the driver 
 | Path | Cost |
 |------|------|
 | Process creation, verdict mode | One kernel/user round trip plus Sigma evaluation (microseconds). An inline YARA scan of small unknown images happens only on first execution; later executions hit the cache. |
-| File I/O by other processes | One string search in pre-create on non-product paths. No buffer copies, and no post-operation callback except for opens by file ID. |
+| File I/O by other processes | One string search and one extension check in pre-create. No buffer copies. Writes cost one stream-context lookup. |
+| Open of a risky file type | Cached verdict: one stream-context lookup. Unknown file: a round trip to the agent and an in-memory YARA scan of a mapped view (typically 1–10 ms for small files), once per file content. |
+| File written | No wait. One event after the last handle is closed, scanned in the background. |
 | Idle agent | Threads blocked on I/O and condition variables, plus a 1-second scheduler tick (maintenance expiry, driver reconnect, scheduled scan) and a retention pass every 6 hours. |
 | Idle console | A 1-second tick that refreshes agent status every 3 seconds; repaints only when something changes. |
-| Memory | The process table is bounded by live processes, with exited ones kept 5 minutes for lineage. The YARA clean cache is capped at 500,000 entries. The event queue in the kernel holds 8192 entries. |
+| Memory | The process table is bounded by live processes, with exited ones kept 5 minutes for lineage. The YARA clean cache is capped at 500,000 entries. The event queue in the kernel holds 8192 entries, and at most 128 synchronous file scans are in flight. |

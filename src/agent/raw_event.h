@@ -9,7 +9,7 @@
 namespace bastion::agent {
 
 struct RawEvent {
-    enum class Type { ProcessCreate, ProcessExit, Tamper };
+    enum class Type { ProcessCreate, ProcessExit, Tamper, FileScan };
 
     Type type = Type::ProcessCreate;
     uint64_t sequence = 0;
@@ -36,6 +36,13 @@ struct RawEvent {
     uint32_t targetPid = 0;
     uint32_t access = 0;
     std::wstring target;
+
+    // file scan request (asynchronous: modified or large file)
+    uint64_t scanId = 0;
+    uint64_t fileSize = 0;
+    uint32_t scanReason = 0;      // BST_SCAN_REASON
+    uint32_t scanFlags = 0;       // BST_SCAN_FLAG_*
+    std::wstring filePath;        // NT path
 };
 
 }  // namespace bastion::agent

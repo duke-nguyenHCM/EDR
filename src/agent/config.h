@@ -29,6 +29,11 @@ struct Policy {
     int scheduledScanHour = 12;
     int scheduledScanMinute = 30;
     std::string scheduledScanType = "quick";
+    bool onAccessScan = true;                             // scan files when opened / loaded (blocks until verdict)
+    bool onWriteScan = true;                              // scan files after they are written (asynchronous)
+    std::string onAccessScope = "risky";                  // "risky": executable/script/document/archive types, "all"
+    uint32_t onAccessTimeoutMs = 2000;                    // longer scans fail open
+    uint32_t onAccessMaxMB = 16;                          // larger files are scanned asynchronously
     std::vector<std::wstring> exclusions;                 // path prefixes never scanned / remediated
 
     // Agent

@@ -36,6 +36,8 @@ public:
     bool Kill(uint32_t pid, uint32_t exitCode, uint32_t* ntStatus);
     bool ProtectProcess(uint32_t pid, bool protect);
     bool GetStats(BST_DRIVER_STATS& stats);
+    bool SetScanMode(uint32_t flags, uint32_t timeoutMs, uint32_t maxSyncSizeMB);
+    bool SetScanGeneration(uint32_t generation);
 
 private:
     struct Request;

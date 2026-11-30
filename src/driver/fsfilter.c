@@ -14,6 +14,8 @@
  * trusted, the open is read-only, or the raw name cannot possibly refer to a
  * protected path (does not contain "bastion" and is not a relative, short
  * name or by-id open).
+ *
+ * The same callbacks drive on-access / on-write scanning (scan.c).
  */
 #include "driver.h"
 
@@ -22,6 +24,16 @@
                                 GENERIC_WRITE | GENERIC_ALL | MAXIMUM_ALLOWED)
 
 #define BST_NAME_TAG L"bastion"
+
+/* Post-create work requested by pre-create (completion context bits). */
+#define BST_POST_CHECK_PROTECT 0x1   /* by-id open: protection check needs the name */
+#define BST_POST_SCAN          0x2   /* on-access scan */
+
+typedef enum _BST_PROTECT_DECISION {
+    BstProtectAllow = 0,
+    BstProtectDeny,
+    BstProtectCheckPost,
+} BST_PROTECT_DECISION;
 
 static NTSTATUS FLTAPI BstFilterUnload(_In_ FLT_FILTER_UNLOAD_FLAGS Flags);
 static NTSTATUS FLTAPI BstInstanceSetup(_In_ PCFLT_RELATED_OBJECTS FltObjects, _In_ FLT_INSTANCE_SETUP_FLAGS Flags,
@@ -38,10 +50,18 @@ static FLT_POSTOP_CALLBACK_STATUS FLTAPI BstPostCreate(_Inout_ PFLT_CALLBACK_DAT
 static FLT_PREOP_CALLBACK_STATUS FLTAPI BstPreSetInformation(_Inout_ PFLT_CALLBACK_DATA Data,
                                                              _In_ PCFLT_RELATED_OBJECTS FltObjects,
                                                              _Flt_CompletionContext_Outptr_ PVOID *CompletionContext);
+static FLT_PREOP_CALLBACK_STATUS FLTAPI BstPreWrite(_Inout_ PFLT_CALLBACK_DATA Data,
+                                                    _In_ PCFLT_RELATED_OBJECTS FltObjects,
+                                                    _Flt_CompletionContext_Outptr_ PVOID *CompletionContext);
+static FLT_PREOP_CALLBACK_STATUS FLTAPI BstPreCleanup(_Inout_ PFLT_CALLBACK_DATA Data,
+                                                      _In_ PCFLT_RELATED_OBJECTS FltObjects,
+                                                      _Flt_CompletionContext_Outptr_ PVOID *CompletionContext);
 
 static CONST FLT_OPERATION_REGISTRATION BstCallbacks[] = {
     { IRP_MJ_CREATE, 0, BstPreCreate, BstPostCreate },
     { IRP_MJ_SET_INFORMATION, FLTFL_OPERATION_REGISTRATION_SKIP_PAGING_IO, BstPreSetInformation, NULL },
+    { IRP_MJ_WRITE, 0, BstPreWrite, NULL },          /* paging writes included: mapped-file changes */
+    { IRP_MJ_CLEANUP, 0, BstPreCleanup, NULL },
     { IRP_MJ_OPERATION_END }
 };
 
@@ -49,7 +69,7 @@ CONST FLT_REGISTRATION BstFilterRegistration = {
     sizeof(FLT_REGISTRATION),
     FLT_REGISTRATION_VERSION,
     FLTFL_REGISTRATION_DO_NOT_SUPPORT_SERVICE_STOP,
-    NULL,                       /* contexts */
+    BstContextRegistration,     /* contexts (scan.c) */
     BstCallbacks,
     BstFilterUnload,
     BstInstanceSetup,
@@ -80,7 +100,7 @@ static BOOLEAN BstNameMightBeProtected(_In_ PCUNICODE_STRING Name)
 }
 
 /* Returns TRUE if the normalized name lies inside a protected path. */
-static BOOLEAN BstIsProtectedName(_In_ PFLT_FILE_NAME_INFORMATION NameInfo)
+BOOLEAN BstIsProtectedName(_In_ PFLT_FILE_NAME_INFORMATION NameInfo)
 {
     UNICODE_STRING relative;
     BOOLEAN match = FALSE;
@@ -138,9 +158,7 @@ static BOOLEAN BstCallerIsExempt(_In_ PFLT_CALLBACK_DATA Data)
     return BstIsProtectedPid(PsGetCurrentProcessId());
 }
 
-static FLT_PREOP_CALLBACK_STATUS FLTAPI BstPreCreate(_Inout_ PFLT_CALLBACK_DATA Data,
-                                                     _In_ PCFLT_RELATED_OBJECTS FltObjects,
-                                                     _Flt_CompletionContext_Outptr_ PVOID *CompletionContext)
+static BST_PROTECT_DECISION BstProtectPreCreate(_Inout_ PFLT_CALLBACK_DATA Data)
 {
     PFLT_IO_PARAMETER_BLOCK iopb = Data->Iopb;
     PFILE_OBJECT fileObject = iopb->TargetFileObject;
@@ -150,17 +168,14 @@ static FLT_PREOP_CALLBACK_STATUS FLTAPI BstPreCreate(_Inout_ PFLT_CALLBACK_DATA 
     PFLT_FILE_NAME_INFORMATION nameInfo = NULL;
     BOOLEAN deny;
 
-    UNREFERENCED_PARAMETER(FltObjects);
-    *CompletionContext = NULL;
-
     if (BstCallerIsExempt(Data)) {
-        return FLT_PREOP_SUCCESS_NO_CALLBACK;
+        return BstProtectAllow;
     }
     if (FlagOn(iopb->OperationFlags, SL_OPEN_PAGING_FILE)) {
-        return FLT_PREOP_SUCCESS_NO_CALLBACK;
+        return BstProtectAllow;
     }
     if (fileObject == NULL || FlagOn(fileObject->Flags, FO_VOLUME_OPEN)) {
-        return FLT_PREOP_SUCCESS_NO_CALLBACK;
+        return BstProtectAllow;
     }
 
     access = iopb->Parameters.Create.SecurityContext != NULL
@@ -169,15 +184,14 @@ static FLT_PREOP_CALLBACK_STATUS FLTAPI BstPreCreate(_Inout_ PFLT_CALLBACK_DATA 
     if ((access & BST_FILE_MODIFY_ACCESS) == 0 &&
         disposition == FILE_OPEN &&
         !FlagOn(options, FILE_DELETE_ON_CLOSE)) {
-        return FLT_PREOP_SUCCESS_NO_CALLBACK; /* read-only open */
+        return BstProtectAllow; /* read-only open */
     }
 
     if (FlagOn(options, FILE_OPEN_BY_FILE_ID)) {
-        /* No usable name before the open: validate in post-create. */
-        return FLT_PREOP_SUCCESS_WITH_CALLBACK;
+        return BstProtectCheckPost; /* no usable name before the open */
     }
     if (fileObject->RelatedFileObject == NULL && !BstNameMightBeProtected(&fileObject->FileName)) {
-        return FLT_PREOP_SUCCESS_NO_CALLBACK;
+        return BstProtectAllow;
     }
 
     deny = BstCheckDataName(Data, &nameInfo);
@@ -187,12 +201,39 @@ static FLT_PREOP_CALLBACK_STATUS FLTAPI BstPreCreate(_Inout_ PFLT_CALLBACK_DATA 
     if (nameInfo != NULL) {
         FltReleaseFileNameInformation(nameInfo);
     }
-    if (deny) {
+    return deny ? BstProtectDeny : BstProtectAllow;
+}
+
+static FLT_PREOP_CALLBACK_STATUS FLTAPI BstPreCreate(_Inout_ PFLT_CALLBACK_DATA Data,
+                                                     _In_ PCFLT_RELATED_OBJECTS FltObjects,
+                                                     _Flt_CompletionContext_Outptr_ PVOID *CompletionContext)
+{
+    ULONG post = 0;
+
+    UNREFERENCED_PARAMETER(FltObjects);
+    *CompletionContext = NULL;
+
+    switch (BstProtectPreCreate(Data)) {
+    case BstProtectDeny:
         Data->IoStatus.Status = STATUS_ACCESS_DENIED;
         Data->IoStatus.Information = 0;
         return FLT_PREOP_COMPLETE;
+    case BstProtectCheckPost:
+        post |= BST_POST_CHECK_PROTECT;
+        break;
+    default:
+        break;
     }
-    return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    if (BstScanWantsOpen(Data)) {
+        post |= BST_POST_SCAN;
+    }
+    if (post == 0) {
+        return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    }
+    *CompletionContext = (PVOID)(ULONG_PTR)post;
+    /* Post-create then runs at passive level in the opener's thread, where
+     * it may query names and wait for a scan verdict. */
+    return FLT_PREOP_SYNCHRONIZE;
 }
 
 static FLT_POSTOP_CALLBACK_STATUS FLTAPI BstPostCreate(_Inout_ PFLT_CALLBACK_DATA Data,
@@ -202,13 +243,18 @@ static FLT_POSTOP_CALLBACK_STATUS FLTAPI BstPostCreate(_Inout_ PFLT_CALLBACK_DAT
 {
     PFLT_FILE_NAME_INFORMATION nameInfo = NULL;
     BOOLEAN deny;
-
-    UNREFERENCED_PARAMETER(CompletionContext);
+    ULONG post = (ULONG)(ULONG_PTR)CompletionContext;
 
     if (FlagOn(Flags, FLTFL_POST_OPERATION_DRAINING)) {
         return FLT_POSTOP_FINISHED_PROCESSING;
     }
     if (!NT_SUCCESS(Data->IoStatus.Status) || Data->IoStatus.Status == STATUS_REPARSE) {
+        return FLT_POSTOP_FINISHED_PROCESSING;
+    }
+    if (!(post & BST_POST_CHECK_PROTECT)) {
+        if (post & BST_POST_SCAN) {
+            BstScanPostCreate(Data, FltObjects);
+        }
         return FLT_POSTOP_FINISHED_PROCESSING;
     }
 
@@ -227,6 +273,10 @@ static FLT_POSTOP_CALLBACK_STATUS FLTAPI BstPostCreate(_Inout_ PFLT_CALLBACK_DAT
         FltCancelFileOpen(FltObjects->Instance, FltObjects->FileObject);
         Data->IoStatus.Status = STATUS_ACCESS_DENIED;
         Data->IoStatus.Information = 0;
+        return FLT_POSTOP_FINISHED_PROCESSING;
+    }
+    if (post & BST_POST_SCAN) {
+        BstScanPostCreate(Data, FltObjects);
     }
     return FLT_POSTOP_FINISHED_PROCESSING;
 }
@@ -279,6 +329,10 @@ static FLT_PREOP_CALLBACK_STATUS FLTAPI BstPreSetInformation(_Inout_ PFLT_CALLBA
     BOOLEAN isLinkOrRename = FALSE;
 
     *CompletionContext = NULL;
+
+    if (infoClass == FileEndOfFileInformation || infoClass == FileAllocationInformation) {
+        BstScanMarkModified(FltObjects); /* size change invalidates the cached verdict */
+    }
 
     switch (infoClass) {
     case FileDispositionInformation:
@@ -335,15 +389,36 @@ static FLT_PREOP_CALLBACK_STATUS FLTAPI BstPreSetInformation(_Inout_ PFLT_CALLBA
     return FLT_PREOP_SUCCESS_NO_CALLBACK;
 }
 
+static FLT_PREOP_CALLBACK_STATUS FLTAPI BstPreWrite(_Inout_ PFLT_CALLBACK_DATA Data,
+                                                    _In_ PCFLT_RELATED_OBJECTS FltObjects,
+                                                    _Flt_CompletionContext_Outptr_ PVOID *CompletionContext)
+{
+    UNREFERENCED_PARAMETER(Data);
+    *CompletionContext = NULL;
+    BstScanMarkModified(FltObjects);
+    return FLT_PREOP_SUCCESS_NO_CALLBACK;
+}
+
+static FLT_PREOP_CALLBACK_STATUS FLTAPI BstPreCleanup(_Inout_ PFLT_CALLBACK_DATA Data,
+                                                      _In_ PCFLT_RELATED_OBJECTS FltObjects,
+                                                      _Flt_CompletionContext_Outptr_ PVOID *CompletionContext)
+{
+    *CompletionContext = NULL;
+    BstScanPreCleanup(Data, FltObjects);
+    return FLT_PREOP_SUCCESS_NO_CALLBACK;
+}
+
 static NTSTATUS FLTAPI BstInstanceSetup(_In_ PCFLT_RELATED_OBJECTS FltObjects, _In_ FLT_INSTANCE_SETUP_FLAGS Flags,
                                         _In_ DEVICE_TYPE VolumeDeviceType, _In_ FLT_FILESYSTEM_TYPE VolumeFilesystemType)
 {
-    UNREFERENCED_PARAMETER(FltObjects);
     UNREFERENCED_PARAMETER(Flags);
 
     if (VolumeDeviceType != FILE_DEVICE_DISK_FILE_SYSTEM || VolumeFilesystemType == FLT_FSTYPE_RAW) {
         return STATUS_FLT_DO_NOT_ATTACH;
     }
+    /* Required for FltCreateSectionForDataScan; without it the agent falls
+     * back to reading the file by path. */
+    (VOID)FltRegisterForDataScan(FltObjects->Instance);
     g_Bst.Capabilities |= BST_CAP_FILE_FILTER;
     return STATUS_SUCCESS;
 }
@@ -375,8 +450,10 @@ static NTSTATUS FLTAPI BstFilterUnload(_In_ FLT_FILTER_UNLOAD_FLAGS Flags)
     BstObShutdown();
     BstProcessShutdown();
     BstCommShutdown();
+    BstScanClientDisconnected();      /* contexts must be released before unregistering */
     FltUnregisterFilter(g_Bst.Filter);
     g_Bst.Filter = NULL;
+    BstScanShutdown();
 
     {
         ULONG i;
