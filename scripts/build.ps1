@@ -91,9 +91,10 @@ if (Step "stage") {
     Write-Host "==> Staging" -ForegroundColor Cyan
     Remove-Item -Recurse -Force $Stage -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force "$Stage\bin", "$Stage\driver", "$Stage\symbols" | Out-Null
-    foreach ($exe in "BastionAgent", "bastionctl", "BastionConsole") {
-        Copy-Item "$BuildDir\$Configuration\$exe.exe" "$Stage\bin\"
-        if (Test-Path "$BuildDir\$Configuration\$exe.pdb") { Copy-Item "$BuildDir\$Configuration\$exe.pdb" "$Stage\symbols\" }
+    foreach ($exe in "BastionAgent.exe", "bastionctl.exe", "BastionConsole.exe", "BastionAmsi.dll") {
+        Copy-Item "$BuildDir\$Configuration\$exe" "$Stage\bin\"
+        $pdb = [IO.Path]::ChangeExtension($exe, "pdb")
+        if (Test-Path "$BuildDir\$Configuration\$pdb") { Copy-Item "$BuildDir\$Configuration\$pdb" "$Stage\symbols\" }
     }
     $driverOut = Join-Path $Out "driver\$Configuration"
     if ($SignedDriver) {
@@ -123,7 +124,7 @@ if (Step "sign") {
         $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
             Sort-Object FullName -Descending | Select-Object -First 1
         if (-not $signtool) { throw "signtool.exe not found (Windows SDK)" }
-        $files = @(Get-ChildItem "$Stage\bin\*.exe" | ForEach-Object FullName)
+        $files = @(Get-ChildItem "$Stage\bin\*.exe", "$Stage\bin\*.dll" | ForEach-Object FullName)
         # Never re-sign a Microsoft (attestation) signed driver: that would replace its signature.
         if (-not $SignedDriver) { $files = @("$Stage\driver\BastionDrv.sys") + $files }
         $tsArgs = if ($TimestampUrl) { @("/tr", $TimestampUrl, "/td", "sha256") } else { @() }

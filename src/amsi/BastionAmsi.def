@@ -1,0 +1,4 @@
+LIBRARY BastionAmsi
+EXPORTS
+    DllGetClassObject   PRIVATE
+    DllCanUnloadNow     PRIVATE

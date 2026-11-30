@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "../common/exploit_protection.h"
 #include "../sigma/sigma.h"
 
 namespace bastion::agent {
@@ -45,6 +46,9 @@ struct Policy {
     bool telemetryProcessAccess = true;                   // handles opened to LSASS
     bool telemetryNetwork = true;                         // TCP connections
     bool telemetryDns = true;                             // DNS queries
+    bool amsiScanning = true;                             // scan scripts and in-memory content handed to AMSI
+    bool exploitProtection = true;                        // Windows exploit mitigations for exploit-prone apps
+    std::vector<std::wstring> exploitProtectionApps = exploit::DefaultApplications();  // image names
     bool archiveScanning = true;                          // look inside zip/7z/rar/tar/gz/cab/iso and Office files
     bool memoryScanning = true;                           // automatic memory scans (after injection, of packed programs)
 

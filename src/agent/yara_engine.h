@@ -20,8 +20,12 @@ struct YaraMatch {
     std::string severity;      // from meta "severity", default "high"
     std::string mitre;         // from meta "mitre"
     std::string response;      // from meta "response": "alert" (no remediation) or "remediate" (default)
-    std::string scope;         // from meta "scope": "memory" rules only apply to process memory
+    std::string scope;         // from meta "scope": "memory" (process memory) or "script" (AMSI content) only
 };
+
+// What is being scanned; rule scopes are matched against it. File rules
+// (no scope) apply everywhere.
+enum class ScanContent { File, ProcessMemory, Script };
 
 struct YaraFileReport {
     std::wstring path;
@@ -49,11 +53,11 @@ public:
 
     // Scans a file. Returns false if the file could not be scanned.
     bool ScanFile(const std::wstring& path, int timeoutSec, std::vector<YaraMatch>& matches, std::string* error) const;
-    // Scans a buffer: a mapped file view (on-access scanning) or, with
-    // processMemory, a region of a process (memory-scope rules included). An
-    // in-page error while reading a mapped view is reported as a failure.
+    // Scans a buffer: a mapped file view (on-access scanning), a region of a
+    // process or script content from AMSI. An in-page error while reading a
+    // mapped view is reported as a failure.
     bool ScanMemory(const uint8_t* data, size_t size, int timeoutSec, std::vector<YaraMatch>& matches,
-                    std::string* error, bool processMemory = false) const;
+                    std::string* error, ScanContent content = ScanContent::File) const;
 
     uint64_t Generation() const { return generation_.load(); }
     size_t RuleCount() const { return ruleCount_.load(); }

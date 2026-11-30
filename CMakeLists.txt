@@ -45,7 +45,8 @@ endif()
 add_library(bastion_common STATIC
   src/common/text.cpp
   src/common/winutil.cpp
-  src/common/ipc.cpp)
+  src/common/ipc.cpp
+  src/common/exploit_protection.cpp)
 target_include_directories(bastion_common PUBLIC src)
 target_link_libraries(bastion_common PUBLIC nlohmann_json::nlohmann_json shell32 ole32 advapi32)
 
@@ -64,6 +65,7 @@ add_executable(BastionAgent
   src/agent/etw_network.cpp
   src/agent/telemetry.cpp
   src/agent/ipc_server.cpp
+  src/agent/amsi_server.cpp
   src/agent/archive_scanner.cpp
   src/agent/log.cpp
   src/agent/memory_scanner.cpp
@@ -77,6 +79,12 @@ target_link_libraries(BastionAgent PRIVATE
   bastion_common bastion_sigma
   unofficial::libyara::libyara unofficial::sqlite3::sqlite3 LibArchive::LibArchive
   fltlib tdh bcrypt version crypt32 ws2_32 psapi)
+
+# ---------------------------------------------------------------- AMSI provider
+# Loaded into every process that uses AMSI: no dependencies beyond Win32.
+add_library(BastionAmsi SHARED src/amsi/amsi_provider.cpp src/amsi/BastionAmsi.def src/amsi/BastionAmsi.rc)
+target_include_directories(BastionAmsi PRIVATE ${CMAKE_SOURCE_DIR}/src/common ${CMAKE_SOURCE_DIR}/assets)
+target_link_libraries(BastionAmsi PRIVATE ole32)
 
 # ---------------------------------------------------------------- command line
 add_executable(bastionctl
@@ -128,4 +136,4 @@ if(BASTION_BUILD_TOOLS)
   target_link_libraries(bastion_mock_agent PRIVATE bastion_common)
 endif()
 
-install(TARGETS BastionAgent bastionctl BastionConsole RUNTIME DESTINATION bin)
+install(TARGETS BastionAgent bastionctl BastionConsole BastionAmsi RUNTIME DESTINATION bin)

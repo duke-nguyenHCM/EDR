@@ -165,6 +165,9 @@ bool Agent::Start(std::string* error) {
         if (error) *error = "cannot start control channel: " + err;
         return false;
     }
+    amsi_ = std::make_unique<AmsiServer>(*this);
+    if (!amsi_->Start(&err)) LOGW("AMSI channel unavailable: %s", err.c_str());
+    ApplyExploitProtection();
     scheduler_ = std::thread([this] { SchedulerLoop(); });
     ruleWatcher_ = std::thread([this] { RuleWatcherLoop(); });
     LOGI("agent started");
@@ -176,6 +179,7 @@ void Agent::Stop() {
     LOGI("agent stopping");
     if (stopEvent_) SetEvent(stopEvent_.Get());
     ipc_.Stop();
+    if (amsi_) amsi_->Stop();
     if (scheduler_.joinable()) scheduler_.join();
     if (ruleWatcher_.joinable()) ruleWatcher_.join();
     if (driver_.Connected()) {
@@ -259,6 +263,19 @@ void Agent::ApplyTelemetryPolicy() {
         networkTelemetry_ = net;
         dnsTelemetry_ = dns;
     }
+}
+
+// Mitigations persist in the registry: they stay in force while the agent is
+// stopped and are reverted by policy or uninstall (bastionctl mitigations reset).
+void Agent::ApplyExploitProtection() {
+    auto policy = CurrentPolicy();
+    std::string err;
+    bool ok = policy->exploitProtection
+                  ? exploit::Apply(policy->exploitProtectionApps, exploit::kDefaultMitigations, &err)
+                  : exploit::Remove(&err);
+    if (!ok) LOGW("exploit protection: %s", err.c_str());
+    else LOGI("exploit protection %s for %zu applications", policy->exploitProtection ? "applied" : "removed",
+              policy->exploitProtection ? policy->exploitProtectionApps.size() : 0);
 }
 
 uint32_t Agent::FindLsassPid() {
@@ -1309,6 +1326,13 @@ json Agent::StatusJson() {
           {"suppressedThreats", suppressedThreats_.load()}}},
         {"scan", scanner_->Status()},
         {"memory", memory_->Stats()},
+        {"amsi", amsi_ ? amsi_->Stats() : json::object()},
+        {"exploitProtection", [&] {
+             json a = json::array();
+             for (const auto& s : exploit::Status())
+                 a.push_back({{"image", text::Narrow(s.image)}, {"applied", s.applied}, {"effective", s.effective}});
+             return a;
+         }()},
         {"telemetry", [&] {
              std::lock_guard<std::mutex> lock(telemetryMu_);
              json t = json::object();
@@ -1594,6 +1618,9 @@ json Agent::HandleRequest(const std::string& cmd, const json& args, bool trusted
         UpdatePolicy(next, true);
         ApplyDriverPolicy();
         ApplyTelemetryPolicy();
+        if (current.exploitProtection != next.exploitProtection ||
+            current.exploitProtectionApps != next.exploitProtectionApps)
+            ApplyExploitProtection();
         if (rulesChanged) LoadRules();
         if (current.tamperProtection != next.tamperProtection && onControlsChanged_) onControlsChanged_();
         LOGI("policy updated");

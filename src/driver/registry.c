@@ -7,6 +7,7 @@
  * Reads are never affected.
  */
 #include "driver.h"
+#include "bastion_amsi.h"
 
 static EX_CALLBACK_FUNCTION BstRegistryCallback;
 
@@ -61,7 +62,11 @@ static BOOLEAN BstIsProtectedKey(_In_ PCUNICODE_STRING Name)
                BstContainsComponent(Name, L"\\Services\\BastionDrv");
     }
     if (BstStartsWithInsensitive(Name, L"\\REGISTRY\\MACHINE\\SOFTWARE\\")) {
-        return BstContainsComponent(Name, L"\\REGISTRY\\MACHINE\\SOFTWARE\\Bastion");
+        /* Product settings and the AMSI provider registration (removing it
+           would silently switch off script inspection). */
+        return BstContainsComponent(Name, L"\\REGISTRY\\MACHINE\\SOFTWARE\\Bastion") ||
+               BstContainsComponent(Name, L"\\Microsoft\\AMSI\\Providers\\" BST_AMSI_CLSID_STRING) ||
+               BstContainsComponent(Name, L"\\Classes\\CLSID\\" BST_AMSI_CLSID_STRING);
     }
     return FALSE;
 }

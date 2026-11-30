@@ -133,7 +133,7 @@ MemoryScanResult MemoryScanner::ScanProcess(uint32_t pid, bool deep, int timeout
         std::string error;
         int left = static_cast<int>(
             std::chrono::duration_cast<std::chrono::seconds>(deadline - std::chrono::steady_clock::now()).count());
-        agent_.yara().ScanMemory(buffer.data(), read, std::max(1, left), matches, &error, true);
+        agent_.yara().ScanMemory(buffer.data(), read, std::max(1, left), matches, &error, ScanContent::ProcessMemory);
         ++result.regions;
         result.bytes += read;
         for (auto& m : matches) {

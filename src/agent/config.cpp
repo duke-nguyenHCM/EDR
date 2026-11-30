@@ -49,6 +49,13 @@ json PolicyToJson(const Policy& p) {
         {"telemetryDns", p.telemetryDns},
         {"memoryScanning", p.memoryScanning},
         {"archiveScanning", p.archiveScanning},
+        {"amsiScanning", p.amsiScanning},
+        {"exploitProtection", p.exploitProtection},
+        {"exploitProtectionApps", [&] {
+             json a = json::array();
+             for (const auto& x : p.exploitProtectionApps) a.push_back(text::Narrow(x));
+             return a;
+         }()},
         {"tamperProtection", p.tamperProtection},
         {"eventRetentionDays", p.eventRetentionDays},
         {"disabledSigmaRules", p.disabledSigmaRules},
@@ -105,6 +112,14 @@ void PolicyFromJson(const json& j, Policy& p) {
     getBool("telemetryDns", p.telemetryDns);
     getBool("memoryScanning", p.memoryScanning);
     getBool("archiveScanning", p.archiveScanning);
+    getBool("amsiScanning", p.amsiScanning);
+    getBool("exploitProtection", p.exploitProtection);
+    if (j.contains("exploitProtectionApps") && j["exploitProtectionApps"].is_array()) {
+        p.exploitProtectionApps.clear();
+        for (const auto& e : j["exploitProtectionApps"])
+            if (e.is_string() && !e.get<std::string>().empty() && e.get<std::string>().find_first_of("\\/") == std::string::npos)
+                p.exploitProtectionApps.push_back(text::Widen(e.get<std::string>()));
+    }
     getBool("tamperProtection", p.tamperProtection);
     getInt("eventRetentionDays", p.eventRetentionDays, 1, 365);
     auto getList = [&](const char* k, std::vector<std::string>& v) {

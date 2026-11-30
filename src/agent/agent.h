@@ -21,6 +21,7 @@
 #include "enrich.h"
 #include "etw_monitor.h"
 #include "etw_network.h"
+#include "amsi_server.h"
 #include "file_scan_service.h"
 #include "memory_scanner.h"
 #include "ipc_server.h"
@@ -109,6 +110,7 @@ private:
     std::wstring ProcessImage(uint32_t pid, std::wstring* user = nullptr);
     std::wstring KernelPathToDos(const std::wstring& path);
     void ApplyTelemetryPolicy();
+    void ApplyExploitProtection();
     uint32_t FindLsassPid();
 
     // ---- rules
@@ -143,6 +145,7 @@ private:
     std::unique_ptr<ScanManager> scanner_;
     std::unique_ptr<FileScanService> fileScan_;
     std::unique_ptr<MemoryScanner> memory_;
+    std::unique_ptr<AmsiServer> amsi_;
     std::atomic<uint32_t> scanGeneration_{1};   // driver verdict cache generation
     IpcServer ipc_;
 

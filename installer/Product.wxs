@@ -89,6 +89,21 @@
       <Component Id="Console">
         <File Id="BastionConsoleExe" Source="$(var.BinDir)\BastionConsole.exe" KeyPath="yes" />
       </Component>
+      <!-- AMSI provider: loaded by PowerShell, Windows Script Host, Office VBA and .NET
+           to submit script content to the agent (64-bit processes). -->
+      <Component Id="AmsiProvider">
+        <File Id="BastionAmsiDll" Source="$(var.BinDir)\BastionAmsi.dll" KeyPath="yes" />
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\CLSID\{5B3E2A9C-7D41-4F2E-9C3A-6E8B1D0F4A27}">
+          <RegistryValue Type="string" Value="Bastion AMSI Provider" />
+          <RegistryKey Key="InprocServer32">
+            <RegistryValue Type="string" Value="[#BastionAmsiDll]" />
+            <RegistryValue Name="ThreadingModel" Type="string" Value="Both" />
+          </RegistryKey>
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Microsoft\AMSI\Providers\{5B3E2A9C-7D41-4F2E-9C3A-6E8B1D0F4A27}">
+          <RegistryValue Type="string" Value="Bastion AMSI Provider" />
+        </RegistryKey>
+      </Component>
       <Component Id="ProductRegistration">
         <RegistryKey Root="HKLM" Key="SOFTWARE\Bastion">
           <RegistryValue Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
@@ -167,6 +182,11 @@
                   ExeCommand="driver uninstall"
                   Execute="deferred" Impersonate="no" Return="check" />
 
+    <!-- Uninstall: revert the exploit protection settings the agent applied. -->
+    <CustomAction Id="BstResetMitigations" BinaryRef="BastionCtlBinary"
+                  ExeCommand="mitigations reset"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+
     <!-- Optional passphrase supplied at install time (uses the installed, trusted CLI). -->
     <CustomAction Id="BstSetPassphrase" FileRef="BastionCtlExe"
                   ExeCommand="passphrase set &quot;[AGENT_PASSPHRASE]&quot;"
@@ -178,6 +198,8 @@
       <Custom Action="BstEnterMaintenance" Before="RemoveExistingProducts"
               Condition="(REMOVE~=&quot;ALL&quot;) OR WIX_UPGRADE_DETECTED" />
       <Custom Action="BstUninstallDriver" After="StopServices"
+              Condition="REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="BstResetMitigations" After="BstUninstallDriver"
               Condition="REMOVE~=&quot;ALL&quot;" />
       <Custom Action="BstRollbackDriver" Before="BstInstallDriver"
               Condition="NOT (REMOVE~=&quot;ALL&quot;) AND NOT WIX_UPGRADE_DETECTED" />

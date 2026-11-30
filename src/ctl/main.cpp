@@ -9,6 +9,7 @@
 #include "../common/bastion_version.h"
 #include "../common/ipc.h"
 #include "../common/text.h"
+#include "../common/exploit_protection.h"
 #include "driver_setup.h"
 
 using namespace bastion;
@@ -84,6 +85,8 @@ void Usage() {
         "  maintenance [--passphrase P] [--minutes N]\n"
         "                                      suspend self-protection (upgrade/uninstall)\n"
         "  maintenance end                     end maintenance mode, restore protection\n\n"
+        "Exploit protection\n"
+        "  mitigations status | mitigations reset   applied Windows mitigations / revert them\n\n"
         "Kernel sensor\n"
         "  driver status | driver reconnect\n"
         "  driver install --install-dir DIR [--data-dir DIR] [--dev] | driver uninstall\n\n"
@@ -446,6 +449,29 @@ int CmdMaintenance(const Args& a) {
     return 0;
 }
 
+int CmdMitigations(const Args& a) {
+    std::string sub = a.positional.size() > 1 ? a.positional[1] : "status";
+    if (sub == "reset") {
+        std::string err;
+        if (!bastion::exploit::Remove(&err)) {
+            fprintf(stderr, "error: %s\n", err.c_str());
+            return 1;
+        }
+        printf("Exploit protection settings applied by Bastion were reverted.\n");
+        return 0;
+    }
+    if (sub == "status") {
+        auto apps = bastion::exploit::Status();
+        if (apps.empty()) printf("No exploit protection settings applied by Bastion.\n");
+        for (const auto& s : apps)
+            printf("  %-22s applied 0x%016llx  MitigationOptions 0x%016llx\n", text::Narrow(s.image).c_str(),
+                   static_cast<unsigned long long>(s.applied), static_cast<unsigned long long>(s.effective));
+        return 0;
+    }
+    fprintf(stderr, "usage: bastionctl mitigations status | reset\n");
+    return 2;
+}
+
 int CmdDriver(const Args& a) {
     std::string sub = a.positional.size() > 1 ? a.positional[1] : "status";
     if (sub == "status") return ctl::DriverStatus();
@@ -555,6 +581,7 @@ int wmain(int argc, wchar_t** argv) {
         if (cmd == "kill") return CmdKill(a);
         if (cmd == "scan") return CmdScan(a);
         if (cmd == "rules") return CmdRules(a);
+        if (cmd == "mitigations") return CmdMitigations(a);
         if (cmd == "policy") return CmdPolicy(a);
         if (cmd == "tamper") return CmdTamper(a);
         if (cmd == "passphrase") return CmdPassphrase(a);

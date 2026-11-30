@@ -207,16 +207,22 @@ int ScanMemoryGuarded(YR_RULES* rules, const uint8_t* data, size_t size, void* c
 
 }  // namespace
 
-// Memory-scope rules are too loose for files on disk.
-static void DropMemoryOnlyMatches(std::vector<YaraMatch>& matches) {
-    matches.erase(std::remove_if(matches.begin(), matches.end(), [](const YaraMatch& m) { return m.scope == "memory"; }),
+// Memory and script rules are too loose for anything else (files on disk
+// mention the same strings in articles, research notes and tools).
+static void DropOutOfScope(std::vector<YaraMatch>& matches, ScanContent content) {
+    matches.erase(std::remove_if(matches.begin(), matches.end(),
+                                 [&](const YaraMatch& m) {
+                                     if (m.scope == "memory") return content != ScanContent::ProcessMemory;
+                                     if (m.scope == "script") return content != ScanContent::Script;
+                                     return false;
+                                 }),
                   matches.end());
 }
 
 bool YaraEngine::ScanMemory(const uint8_t* data, size_t size, int timeoutSec, std::vector<YaraMatch>& matches,
-                            std::string* error, bool processMemory) const {
+                            std::string* error, ScanContent content) const {
     bool ok = ScanBuffer(data, size, timeoutSec, matches, error);
-    if (!processMemory) DropMemoryOnlyMatches(matches);
+    DropOutOfScope(matches, content);
     return ok;
 }
 
@@ -253,7 +259,7 @@ bool YaraEngine::ScanFile(const std::wstring& path, int timeoutSec, std::vector<
     if (GetFileSizeEx(file.Get(), &size) && size.QuadPart == 0) return true;
     ScanContext ctx{&matches};
     int rc = yr_rules_scan_fd(rules.get(), file.Get(), SCAN_FLAGS_REPORT_RULES_MATCHING, ScanCallback, &ctx, timeoutSec);
-    DropMemoryOnlyMatches(matches);
+    DropOutOfScope(matches, ScanContent::File);
     if (rc != ERROR_SUCCESS) {
         if (error) *error = rc == ERROR_SCAN_TIMEOUT ? "scan timeout" : "yara error " + std::to_string(rc);
         return rc == ERROR_SCAN_TIMEOUT && !matches.empty();
