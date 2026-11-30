@@ -7,7 +7,10 @@
  * Reads are never affected.
  */
 #include "driver.h"
-#include "bastion_amsi.h"
+
+/* AMSI provider CLSID: keep in sync with BST_AMSI_CLSID_STRING in
+   bastion_amsi.h (not included here: it uses user-mode headers). */
+#define BST_AMSI_CLSID_W L"{5B3E2A9C-7D41-4F2E-9C3A-6E8B1D0F4A27}"
 
 static EX_CALLBACK_FUNCTION BstRegistryCallback;
 
@@ -65,8 +68,8 @@ static BOOLEAN BstIsProtectedKey(_In_ PCUNICODE_STRING Name)
         /* Product settings and the AMSI provider registration (removing it
            would silently switch off script inspection). */
         return BstContainsComponent(Name, L"\\REGISTRY\\MACHINE\\SOFTWARE\\Bastion") ||
-               BstContainsComponent(Name, L"\\Microsoft\\AMSI\\Providers\\" BST_AMSI_CLSID_STRING) ||
-               BstContainsComponent(Name, L"\\Classes\\CLSID\\" BST_AMSI_CLSID_STRING);
+               BstContainsComponent(Name, L"\\Microsoft\\AMSI\\Providers\\" BST_AMSI_CLSID_W) ||
+               BstContainsComponent(Name, L"\\Classes\\CLSID\\" BST_AMSI_CLSID_W);
     }
     return FALSE;
 }
