@@ -413,3 +413,305 @@
     Image: C:\Windows\System32\net.exe
     CommandLine: net localgroup administrators
   expect: []
+
+# ------------------------------------------------- file / registry / network / DNS / image / thread / access
+- name: script dropped in startup folder
+  category: file_event
+  event:
+    Image: C:\Users\bob\AppData\Local\Temp\x.exe
+    TargetFilename: C:\Users\bob\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\update.vbs
+  expect: [d39933f2-d2a8-5cb8-8ef5-552e015fcc2a]
+
+- name: shortcut in startup folder (benign)
+  category: file_event
+  event:
+    Image: C:\Windows\explorer.exe
+    TargetFilename: C:\Users\bob\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\Notes.lnk
+  expect: []
+
+- name: word drops script
+  category: file_event
+  event:
+    Image: C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE
+    TargetFilename: C:\Users\bob\AppData\Local\Temp\invoice.js
+  expect: [e20707eb-dcd5-582a-835d-a0ef389fbaec]
+
+- name: word saves document (benign)
+  category: file_event
+  event:
+    Image: C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE
+    TargetFilename: C:\Users\bob\Documents\report.docx
+  expect: []
+
+- name: rename to ransomware extension by system process
+  category: file_rename
+  event:
+    Image: C:\Windows\System32\svchost.exe
+    SourceFilename: C:\Users\bob\Documents\a.docx
+    TargetFilename: C:\Users\bob\Documents\a.docx.lockbit
+  expect: [973d8ff4-caaf-5910-a5d1-ab66dacd8e2e]
+
+- name: office renames temp file (benign)
+  category: file_rename
+  event:
+    Image: C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE
+    SourceFilename: C:\Users\bob\Documents\~WRD0001.tmp
+    TargetFilename: C:\Users\bob\Documents\report.docx
+  expect: []
+
+- name: ransomware mass rename (60 files in 30 s)
+  sequence:
+    - category: file_rename
+      repeat: 60
+      every: 0.5
+      event:
+        Image: C:\Users\bob\AppData\Local\Temp\svch0st.exe
+        SourceFilename: C:\Users\bob\Documents\file{i}.docx
+        TargetFilename: C:\Users\bob\Documents\file{i}.docx.zz9
+  expect: [f0290da9-540c-5cfd-9859-335f85e24baf]
+
+- name: slow renames by a user tool (below threshold)
+  sequence:
+    - category: file_rename
+      repeat: 60
+      every: 5
+      event:
+        Image: C:\Users\bob\Tools\renamer.exe
+        SourceFilename: C:\Users\bob\Pictures\IMG_{i}.jpg
+        TargetFilename: C:\Users\bob\Pictures\holiday_{i}.jpg
+  expect: []
+
+- name: run key to temp
+  category: registry_set
+  event:
+    Image: C:\Users\bob\AppData\Local\Temp\x.exe
+    EventType: SetValue
+    TargetObject: HKU\S-1-5-21-1-2-3-1001\Software\Microsoft\Windows\CurrentVersion\Run\Updater
+    Details: C:\Users\bob\AppData\Local\Temp\x.exe -silent
+  expect: [096b84a9-3b13-50a9-a0de-6a64f80aa836]
+
+- name: run key to program files (benign)
+  category: registry_set
+  event:
+    Image: C:\Program Files\Vendor\setup.exe
+    EventType: SetValue
+    TargetObject: HKLM\Software\Microsoft\Windows\CurrentVersion\Run\Vendor
+    Details: '"C:\Program Files\Vendor\tray.exe" /background'
+  expect: []
+
+- name: defender realtime disabled
+  category: registry_set
+  event:
+    Image: C:\Windows\regedit.exe
+    EventType: SetValue
+    TargetObject: HKLM\SOFTWARE\Policies\Microsoft\Windows Defender\Real-Time Protection\DisableRealtimeMonitoring
+    Details: DWORD (0x00000001)
+  expect: [9708a1ba-2aca-50ad-b9b7-d251cdfd8a1b]
+
+- name: defender realtime re-enabled (benign)
+  category: registry_set
+  event:
+    Image: C:\Windows\regedit.exe
+    EventType: SetValue
+    TargetObject: HKLM\SOFTWARE\Policies\Microsoft\Windows Defender\Real-Time Protection\DisableRealtimeMonitoring
+    Details: DWORD (0x00000000)
+  expect: []
+
+- name: sticky keys debugger
+  category: registry_set
+  event:
+    Image: C:\Windows\System32\reg.exe
+    EventType: SetValue
+    TargetObject: HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\sethc.exe\Debugger
+    Details: C:\Windows\System32\cmd.exe
+  expect: [7d92dd37-4e62-5ccb-b7ca-53efd39343e8]
+
+- name: fodhelper uac bypass
+  category: registry_set
+  event:
+    Image: C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe
+    EventType: SetValue
+    TargetObject: HKU\S-1-5-21-1-2-3-1001\Software\Classes\ms-settings\shell\open\command\(Default)
+    Details: C:\Users\bob\AppData\Local\Temp\x.exe
+  expect: [a3108ecd-6be8-5195-a802-8e58f0027666]
+
+- name: certutil download connection
+  category: network_connection
+  event:
+    Image: C:\Windows\System32\certutil.exe
+    Initiated: 'true'
+    Protocol: tcp
+    DestinationIp: 203.0.113.10
+    DestinationPort: '443'
+  expect: [e1ee9315-32b8-5f51-aab5-12ad79e88a61]
+
+- name: certutil local connection (benign)
+  category: network_connection
+  event:
+    Image: C:\Windows\System32\certutil.exe
+    Initiated: 'true'
+    Protocol: tcp
+    DestinationIp: 10.0.0.4
+    DestinationPort: '80'
+  expect: []
+
+- name: browser connection (benign)
+  category: network_connection
+  event:
+    Image: C:\Program Files\Google\Chrome\Application\chrome.exe
+    Initiated: 'true'
+    Protocol: tcp
+    DestinationIp: 142.250.1.1
+    DestinationPort: '443'
+  expect: []
+
+- name: powershell resolves pastebin
+  category: dns_query
+  event:
+    Image: C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe
+    QueryName: pastebin.com
+  expect: [40bd0033-4b31-5e26-853c-ddb4233ee88d]
+
+- name: browser resolves pastebin (benign)
+  category: dns_query
+  event:
+    Image: C:\Program Files\Mozilla Firefox\firefox.exe
+    QueryName: pastebin.com
+  expect: []
+
+- name: onion gateway lookup
+  category: dns_query
+  event:
+    Image: C:\Users\bob\AppData\Local\Temp\x.exe
+    QueryName: abcdefgh.onion.ly
+  expect: [7cc8016a-7ac4-536b-8786-affe424a2cd5]
+
+- name: excel loads dll from temp
+  category: image_load
+  event:
+    Image: C:\Program Files\Microsoft Office\root\Office16\EXCEL.EXE
+    ImageLoaded: C:\Users\bob\AppData\Local\Temp\wwlib.dll
+  expect: [876f32fa-c073-56b3-8c42-80ed0286bcad]
+
+- name: excel loads system dll (benign)
+  category: image_load
+  event:
+    Image: C:\Program Files\Microsoft Office\root\Office16\EXCEL.EXE
+    ImageLoaded: C:\Windows\System32\kernel32.dll
+  expect: []
+
+- name: unmanaged powershell in rundll32
+  category: image_load
+  event:
+    Image: C:\Windows\System32\rundll32.exe
+    ImageLoaded: C:\Windows\assembly\NativeImages_v4.0.30319_64\System.Manaa57fc8cc#\System.Management.Automation.ni.dll
+  expect: [ae017144-e896-548e-a2cb-d3baaee16eeb]
+
+- name: powershell loads its engine (benign)
+  category: image_load
+  event:
+    Image: C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe
+    ImageLoaded: C:\Windows\Microsoft.Net\assembly\GAC_MSIL\System.Management.Automation\v4.0_3.0.0.0__31bf3856ad364e35\System.Management.Automation.dll
+  expect: []
+
+- name: vulnerable msi afterburner driver
+  category: driver_load
+  event:
+    ImageLoaded: C:\Windows\System32\drivers\RTCore64.sys
+  expect: [2c6f569d-1ed5-5186-a17c-10ae003d8239]
+
+- name: driver loaded from temp
+  category: driver_load
+  event:
+    ImageLoaded: C:\Users\bob\AppData\Local\Temp\kd.sys
+  expect: [dc651a7c-8d61-5fd9-852d-f07f4a3156c3]
+
+- name: normal driver (benign)
+  category: driver_load
+  event:
+    ImageLoaded: C:\Windows\System32\drivers\tcpip.sys
+  expect: []
+
+- name: powershell injects into explorer
+  category: create_remote_thread
+  event:
+    SourceImage: C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe
+    TargetImage: C:\Windows\explorer.exe
+    StartAddress: '0x7FF6A1230000'
+  expect: [d44aa86d-e31b-5afd-a58f-5e0e65a6dba8]
+
+- name: thread into lsass
+  category: create_remote_thread
+  event:
+    SourceImage: C:\Users\bob\AppData\Local\Temp\x.exe
+    TargetImage: C:\Windows\System32\lsass.exe
+  expect: [bda09c53-2e46-5d1e-b614-463345159ad7]
+
+- name: csrss thread into lsass (benign)
+  category: create_remote_thread
+  event:
+    SourceImage: C:\Windows\System32\csrss.exe
+    TargetImage: C:\Windows\System32\lsass.exe
+  expect: []
+
+- name: mimikatz opens lsass
+  category: process_access
+  event:
+    SourceImage: C:\Users\bob\Desktop\m.exe
+    TargetImage: C:\Windows\System32\lsass.exe
+    GrantedAccess: '0x1010'
+  expect: [16345ad9-7825-5e6c-a60b-25949ab197eb]
+
+- name: defender opens lsass (benign)
+  category: process_access
+  event:
+    SourceImage: C:\ProgramData\Microsoft\Windows Defender\Platform\4.18.2405.5-0\MsMpEng.exe
+    TargetImage: C:\Windows\System32\lsass.exe
+    GrantedAccess: '0x1fffff'
+  expect: []
+
+- name: query limited access to lsass (benign)
+  category: process_access
+  event:
+    SourceImage: C:\Users\bob\AppData\Local\Programs\tool.exe
+    TargetImage: C:\Windows\System32\lsass.exe
+    GrantedAccess: '0x1000'
+  expect: []
+
+- name: discovery burst by one user
+  sequence:
+    - at: 0
+      event:
+        Image: C:\Windows\System32\whoami.exe
+        CommandLine: whoami /all
+        User: CORP\bob
+    - at: 40
+      event:
+        Image: C:\Windows\System32\net.exe
+        CommandLine: net group "domain admins" /domain
+        User: CORP\bob
+    - at: 90
+      event:
+        Image: C:\Windows\System32\cmdkey.exe
+        CommandLine: cmdkey /list
+        User: CORP\bob
+  expect: [deeb32a5-5d6d-4092-b7d1-a26d7390cfc7, e15231b0-9836-4d49-bb17-3c8dbf26bb83, 308275f3-6b8f-40fd-9c26-8e373fb67d69, 975bede1-7ef4-541b-bcf7-991085a64724]
+
+- name: discovery spread over hours (no burst)
+  sequence:
+    - at: 0
+      event:
+        Image: C:\Windows\System32\whoami.exe
+        CommandLine: whoami /all
+        User: CORP\bob
+    - at: 7200
+      event:
+        Image: C:\Windows\System32\cmdkey.exe
+        CommandLine: cmdkey /list
+        User: CORP\bob
+    - at: 14400
+      event:
+        Image: C:\Windows\System32\nltest.exe
+        CommandLine: nltest /domain_trusts
+        User: CORP\bob
+  expect: [deeb32a5-5d6d-4092-b7d1-a26d7390cfc7, e15231b0-9836-4d49-bb17-3c8dbf26bb83, 308275f3-6b8f-40fd-9c26-8e373fb67d69]

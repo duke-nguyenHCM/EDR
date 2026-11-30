@@ -371,6 +371,10 @@ Agent::Analysis Agent::Analyze(RawEvent& ev, bool synchronous) {
         if (auto rules = sigmaRules()) {
             ProcessSigmaEvent sigmaEvent(*p, files_);
             a.sigmaMatches = rules->Evaluate(sigmaEvent);
+            // Rules marked "generate: false" only feed correlation rules.
+            a.sigmaMatches.erase(std::remove_if(a.sigmaMatches.begin(), a.sigmaMatches.end(),
+                                                [](const sigma::Match& m) { return !m.rule->standalone; }),
+                                 a.sigmaMatches.end());
         }
         if (policy->onExecuteScan && !p->image.empty()) {
             auto verdict = scanner_->CheckImage(p->image, synchronous && policy->syncScanMaxMB > 0,
@@ -712,6 +716,7 @@ void Agent::LoadRules() {
             rules->AddYaml(content, label + "/" + text::Narrow(name));
         }
     }
+    rules->Finalize();
     rules->SetDisabled(policy->disabledSigmaRules);
     size_t supported = rules->SupportedCount();
     size_t total = rules->Rules().size();

@@ -1,0 +1,30 @@
+title: Remote Thread Created by Script Host or Office Application
+id: d44aa86d-e31b-5afd-a58f-5e0e65a6dba8
+status: experimental
+description: Detects scripting engines and Office applications creating threads in other processes, a sign of process injection.
+author: Bastion Security
+date: 2026-11-30
+logsource:
+  category: create_remote_thread
+  product: windows
+tags:
+  - attack.defense-evasion
+  - attack.privilege-escalation
+  - attack.t1055
+detection:
+  selection:
+    SourceImage|endswith:
+      - '\powershell.exe'
+      - '\pwsh.exe'
+      - '\wscript.exe'
+      - '\cscript.exe'
+      - '\mshta.exe'
+      - '\rundll32.exe'
+      - '\regsvr32.exe'
+      - '\winword.exe'
+      - '\excel.exe'
+      - '\powerpnt.exe'
+  condition: selection
+falsepositives:
+  - Debugging tools started from PowerShell
+level: high

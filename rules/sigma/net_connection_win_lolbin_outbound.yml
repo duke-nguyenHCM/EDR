@@ -1,0 +1,38 @@
+title: Outbound Connection by Proxy-Execution Binary
+id: e1ee9315-32b8-5f51-aab5-12ad79e88a61
+status: experimental
+description: Detects Windows binaries commonly abused to download or proxy-execute payloads making outbound network connections.
+author: Bastion Security
+date: 2026-11-30
+logsource:
+  category: network_connection
+  product: windows
+tags:
+  - attack.command-and-control
+  - attack.t1105
+  - attack.defense-evasion
+  - attack.t1218
+detection:
+  selection:
+    Initiated: 'true'
+    Image|endswith:
+      - '\certutil.exe'
+      - '\mshta.exe'
+      - '\regsvr32.exe'
+      - '\msbuild.exe'
+      - '\installutil.exe'
+      - '\bitsadmin.exe'
+      - '\cmstp.exe'
+      - '\msiexec.exe'
+      - '\wscript.exe'
+      - '\cscript.exe'
+  filter_local:
+    DestinationIp|startswith:
+      - '127.'
+      - '10.'
+      - '192.168.'
+      - '::1'
+  condition: selection and not filter_local
+falsepositives:
+  - Windows Installer downloading packages from the internet
+level: medium

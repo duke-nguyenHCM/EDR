@@ -1,0 +1,23 @@
+title: Driver Loaded from User-Writable Folder
+id: dc651a7c-8d61-5fd9-852d-f07f4a3156c3
+status: experimental
+description: Detects kernel drivers loaded from temporary, public or user profile folders.
+author: Bastion Security
+date: 2026-11-30
+logsource:
+  category: driver_load
+  product: windows
+tags:
+  - attack.privilege-escalation
+  - attack.persistence
+  - attack.t1543.003
+detection:
+  selection:
+    ImageLoaded|contains:
+      - '\Users\'
+      - '\Windows\Temp\'
+      - '\ProgramData\'
+  condition: selection
+falsepositives:
+  - Driver installers that stage drivers in temporary folders
+level: high

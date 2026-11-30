@@ -1,0 +1,22 @@
+title: Possible Ransomware - Mass File Renames by One Process
+id: f0290da9-540c-5cfd-9859-335f85e24baf
+status: experimental
+description: One process outside the system and program folders renamed 50 or more different user files within a minute, the typical pattern of ransomware encrypting data.
+author: Bastion Security
+date: 2026-11-30
+correlation:
+  type: value_count
+  rules:
+    - user_process_file_rename
+  group-by:
+    - Image
+  timespan: 1m
+  condition:
+    field: TargetFilename
+    gte: 50
+tags:
+  - attack.impact
+  - attack.t1486
+falsepositives:
+  - Portable bulk-rename utilities run from a user folder
+level: critical

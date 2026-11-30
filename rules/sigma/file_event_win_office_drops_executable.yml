@@ -1,0 +1,40 @@
+title: Office Application Writes Executable or Script
+id: e20707eb-dcd5-582a-835d-a0ef389fbaec
+status: experimental
+description: Detects Office applications writing programs or scripts to disk, typical of malicious macros and document exploits.
+author: Bastion Security
+date: 2026-11-30
+logsource:
+  category: file_event
+  product: windows
+tags:
+  - attack.execution
+  - attack.t1204.002
+  - attack.defense-evasion
+detection:
+  selection:
+    Image|endswith:
+      - '\winword.exe'
+      - '\excel.exe'
+      - '\powerpnt.exe'
+      - '\outlook.exe'
+      - '\msaccess.exe'
+      - '\mspub.exe'
+      - '\onenote.exe'
+    TargetFilename|endswith:
+      - '.exe'
+      - '.dll'
+      - '.scr'
+      - '.js'
+      - '.jse'
+      - '.vbs'
+      - '.vbe'
+      - '.hta'
+      - '.ps1'
+      - '.bat'
+      - '.cmd'
+      - '.wsf'
+  condition: selection
+falsepositives:
+  - Office add-in installers
+level: high

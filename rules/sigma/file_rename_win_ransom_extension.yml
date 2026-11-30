@@ -1,0 +1,33 @@
+title: File Renamed to Known Ransomware Extension
+id: 973d8ff4-caaf-5910-a5d1-ab66dacd8e2e
+status: experimental
+description: Detects files renamed with extensions used by well-known ransomware families.
+author: Bastion Security
+date: 2026-11-30
+logsource:
+  category: file_rename
+  product: windows
+tags:
+  - attack.impact
+  - attack.t1486
+detection:
+  selection:
+    TargetFilename|endswith:
+      - '.wncry'
+      - '.wnry'
+      - '.locky'
+      - '.cerber'
+      - '.ryk'
+      - '.ryuk'
+      - '.conti'
+      - '.lockbit'
+      - '.basta'
+      - '.akira'
+      - '.blackcat'
+      - '.encrypted'
+      - '.crypted'
+      - '.enc'
+  condition: selection
+falsepositives:
+  - Encryption tools that deliberately add such extensions
+level: high

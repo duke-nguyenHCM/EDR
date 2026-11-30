@@ -32,10 +32,15 @@ static int g_checks = 0;
 
 class TestEvent : public IEvent {
 public:
+    TestEvent() = default;
+    explicit TestEvent(Category c, int64_t timeMs = 0) : category_(c), time_(timeMs) {}
     TestEvent& Set(Field f, const std::string& v) {
         values_[f] = text::Widen(v);
         return *this;
     }
+    Category GetCategory() const override { return category_; }
+    int64_t TimeMs() const override { return time_; }
+    void SetTime(int64_t t) { time_ = t; }
     const std::wstring* Get(Field f) const override {
         ++gets_[f];
         auto it = values_.find(f);
@@ -47,6 +52,8 @@ public:
     }
 
 private:
+    Category category_ = Category::ProcessCreation;
+    int64_t time_ = 0;
     std::map<Field, std::wstring> values_;
     mutable std::map<Field, int> gets_;
 };
@@ -215,7 +222,7 @@ static void TestKeywords() {
 }
 
 static void TestUnsupported() {
-    CHECK(!RuleError("title: x\nlogsource:\n  category: network_connection\n  product: windows\ndetection:\n  sel:\n    Image: a\n  condition: sel\n").empty());
+    CHECK(!RuleError("title: x\nlogsource:\n  category: ps_script\n  product: windows\ndetection:\n  sel:\n    Image: a\n  condition: sel\n").empty());
     CHECK(!RuleError(Rule("  sel:\n    TargetFilename: a\n  condition: sel\n")).empty());
     CHECK(!RuleError(Rule("  sel:\n    Image|cidr: 10.0.0.0/8\n  condition: sel\n")).empty());
     CHECK(!RuleError(Rule("  sel:\n    Image: a\n  condition: sel | count() > 5\n")).empty());
@@ -254,28 +261,30 @@ static void TestShippedRules(const std::filesystem::path& dir) {
         std::fprintf(stderr, "rules dir %s not found, skipping\n", dir.string().c_str());
         return;
     }
-    size_t files = 0, supported = 0;
+    // One rule set for all files: correlation rules reference rules in other files.
+    size_t files = 0;
+    RuleSet rs;
     for (const auto& entry : std::filesystem::recursive_directory_iterator(dir)) {
         auto ext = entry.path().extension().string();
         if (ext != ".yml" && ext != ".yaml") continue;
         std::ifstream in(entry.path(), std::ios::binary);
         std::stringstream ss;
         ss << in.rdbuf();
-        RuleSet rs;
-        size_t n = rs.AddYaml(ss.str(), entry.path().filename().string());
+        rs.AddYaml(ss.str(), entry.path().filename().string());
         ++files;
-        supported += n;
-        for (const auto& r : rs.Rules()) {
-            if (!r->supported) {
-                ++g_failures;
-                std::fprintf(stderr, "shipped rule %s unsupported: %s\n", entry.path().string().c_str(), r->error.c_str());
-            }
-            if (r->id.find(':') != std::string::npos) {
-                ++g_failures;
-                std::fprintf(stderr, "shipped rule %s has no id\n", entry.path().string().c_str());
-            }
-        }
+    }
+    rs.Finalize();
+    size_t supported = rs.SupportedCount();
+    for (const auto& r : rs.Rules()) {
         ++g_checks;
+        if (!r->supported) {
+            ++g_failures;
+            std::fprintf(stderr, "shipped rule %s unsupported: %s\n", r->source.c_str(), r->error.c_str());
+        }
+        if (r->id.find(':') != std::string::npos) {
+            ++g_failures;
+            std::fprintf(stderr, "shipped rule %s has no id\n", r->source.c_str());
+        }
     }
     std::printf("shipped sigma rules: %zu files, %zu supported\n", files, supported);
 }
@@ -283,8 +292,25 @@ static void TestShippedRules(const std::filesystem::path& dir) {
 
 // Evaluates every sample event against the full shipped rule set and checks
 // that exactly the expected rule ids fire (catches false positives too).
+static bool FillEvent(const YAML::Node& sample, const YAML::Node& fields, TestEvent& ev, int index) {
+    for (const auto& kv : fields) {
+        auto f = FieldFromName(kv.first.Scalar());
+        if (!f) {
+            ++g_failures;
+            std::fprintf(stderr, "sample '%s': unknown field %s\n", sample["name"].Scalar().c_str(),
+                         kv.first.Scalar().c_str());
+            return false;
+        }
+        std::string v = kv.second.Scalar();
+        for (size_t pos; (pos = v.find("{i}")) != std::string::npos;) v.replace(pos, 3, std::to_string(index));
+        ev.Set(*f, v);
+    }
+    return true;
+}
+
 static void TestSamples(const std::filesystem::path& rulesDir, const std::filesystem::path& samplesFile) {
-    RuleSet rs;
+    auto shared = std::make_shared<RuleSet>();
+    RuleSet& rs = *shared;
     for (const auto& entry : std::filesystem::recursive_directory_iterator(rulesDir)) {
         auto ext = entry.path().extension().string();
         if (ext != ".yml" && ext != ".yaml") continue;
@@ -293,28 +319,46 @@ static void TestSamples(const std::filesystem::path& rulesDir, const std::filesy
         ss << in.rdbuf();
         rs.AddYaml(ss.str(), entry.path().filename().string());
     }
+    rs.Finalize();
     YAML::Node samples = YAML::LoadFile(samplesFile.string());
     size_t count = 0;
     std::set<std::string> fired;
     for (const auto& sample : samples) {
         ++count;
-        TestEvent ev;
-        for (const auto& kv : sample["event"]) {
-            auto f = FieldFromName(kv.first.Scalar());
-            if (!f) {
-                ++g_failures;
-                std::fprintf(stderr, "sample '%s': unknown field %s\n", sample["name"].Scalar().c_str(),
-                             kv.first.Scalar().c_str());
-                continue;
-            }
-            ev.Set(*f, kv.second.Scalar());
-        }
         std::set<std::string> expected, actual;
         for (const auto& id : sample["expect"]) expected.insert(id.Scalar());
-        for (const auto& m : rs.Evaluate(ev)) {
-            actual.insert(m.rule->id);
-            fired.insert(m.rule->id);
+        // A sample is one event, or a timed sequence of events evaluated by a
+        // fresh Correlator: {category, event, at (seconds), repeat, every (seconds)}.
+        Correlator correlator(shared);
+        auto run = [&](const YAML::Node& item, int64_t timeMs, int index) {
+            std::string cat = item["category"] ? item["category"].Scalar() : "process_creation";
+            auto c = CategoryFromName(cat);
+            if (!c) {
+                ++g_failures;
+                std::fprintf(stderr, "sample '%s': unknown category %s\n", sample["name"].Scalar().c_str(), cat.c_str());
+                return;
+            }
+            TestEvent ev(*c, timeMs);
+            if (!FillEvent(sample, item["event"], ev, index)) return;
+            auto matches = rs.Evaluate(ev);
+            for (const auto& m : matches) {
+                fired.insert(m.rule->id);                          // coverage: rule was exercised
+                if (m.rule->standalone) actual.insert(m.rule->id);  // what would be alerted
+            }
+            for (const auto& m : correlator.Process(ev, matches)) actual.insert(m.rule->id);
+        };
+        if (sample["sequence"]) {
+            for (const auto& item : sample["sequence"]) {
+                int repeat = item["repeat"] ? item["repeat"].as<int>() : 1;
+                double at = item["at"] ? item["at"].as<double>() : 0;
+                double every = item["every"] ? item["every"].as<double>() : 1;
+                for (int i = 0; i < repeat; ++i)
+                    run(item, 1700000000000LL + static_cast<int64_t>((at + i * every) * 1000), i);
+            }
+        } else {
+            run(sample, 1700000000000LL, 0);
         }
+        fired.insert(actual.begin(), actual.end());
         ++g_checks;
         if (expected != actual) {
             ++g_failures;
@@ -341,6 +385,152 @@ static void TestSamples(const std::filesystem::path& rulesDir, const std::filesy
     std::printf("sigma samples: %zu evaluated\n", count);
 }
 
+
+static std::string CatRule(const std::string& id, const std::string& category, const std::string& detection,
+                           const std::string& extra = "") {
+    return "title: " + id + "\nid: " + id + "\nlevel: high\nlogsource:\n  category: " + category +
+           "\n  product: windows\n" + extra + "detection:\n" + detection;
+}
+
+static void TestCategories() {
+    // A rule only sees events of its category.
+    RuleSet rs;
+    CHECK(rs.AddYaml(CatRule("reg", "registry_set",
+                             "  sel:\n    TargetObject|contains: '\\CurrentVersion\\Run\\'\n    Details|endswith: '.exe'\n"
+                             "  condition: sel\n"),
+                     "a") == 1);
+    CHECK(rs.AddYaml(CatRule("anyreg", "registry_event", "  sel:\n    TargetObject|contains: 'Run'\n  condition: sel\n"), "b") == 1);
+    CHECK(rs.AddYaml(CatRule("proc", "process_creation", "  sel:\n    Image|endswith: '\\x.exe'\n  condition: sel\n"), "c") == 1);
+    TestEvent set(Category::RegistrySet);
+    set.Set(Field::TargetObject, "HKU\\S-1-5-21\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\evil")
+        .Set(Field::Details, "C:\\Users\\Public\\x.exe")
+        .Set(Field::Image, "C:\\Users\\Public\\x.exe");
+    auto m = rs.Evaluate(set);
+    std::set<std::string> ids;
+    for (const auto& x : m) ids.insert(x.rule->id);
+    CHECK(ids == (std::set<std::string>{"reg", "anyreg"}));
+    TestEvent add(Category::RegistryAdd);
+    add.Set(Field::TargetObject, "HKLM\\Software\\Run");
+    CHECK(rs.Evaluate(add).size() == 1);  // registry_event covers registry_add
+
+    // Fields must exist in the rule's event type.
+    CHECK(RuleError(CatRule("x", "dns_query", "  sel:\n    CommandLine: a\n  condition: sel\n")).find("unsupported field") !=
+          std::string::npos);
+    CHECK(RuleError(CatRule("x", "process_access", "  sel:\n    CallTrace|contains: UNKNOWN\n  condition: sel\n")) != "");
+    CHECK(RuleError(CatRule("x", "dns_query", "  sel:\n    QueryName|endswith: '.onion'\n  condition: sel\n")).empty());
+
+    // Keyword selections search the category's main fields.
+    RuleSet kw;
+    CHECK(kw.AddYaml(CatRule("kw", "dns_query", "  keywords:\n    - 'pastebin.com'\n  condition: keywords\n"), "k") == 1);
+    TestEvent dns(Category::DnsQuery);
+    dns.Set(Field::QueryName, "raw.pastebin.com").Set(Field::Image, "C:\\x\\a.exe");
+    CHECK(kw.Evaluate(dns).size() == 1);
+    CHECK(CategoryFromName("network_connection") == Category::NetworkConnection);
+    CHECK(std::string(CategoryName(Category::ImageLoad)) == "image_load");
+}
+
+static std::string Correlation(const std::string& id, const std::string& body, const std::string& extra = "") {
+    return "title: " + id + "\nid: " + id + "\nlevel: critical\n" + extra + "correlation:\n" + body;
+}
+
+static size_t Fire(Correlator& c, const RuleSet& rs, TestEvent& ev, const std::string& id) {
+    size_t n = 0;
+    for (const auto& m : c.Process(ev, rs.Evaluate(ev)))
+        if (m.rule->id == id) ++n;
+    return n;
+}
+
+static void TestCorrelations() {
+    // event_count with group-by and timespan
+    {
+        auto rs = std::make_shared<RuleSet>();
+        rs->AddYaml(CatRule("ren", "file_rename", "  sel:\n    TargetFilename|endswith: '.locked'\n  condition: sel\n",
+                            "name: locked_rename\n"),
+                    "r");
+        rs->AddYaml(Correlation("mass", "  type: event_count\n  rules: [locked_rename]\n  group-by: [Image]\n"
+                                        "  timespan: 1m\n  condition:\n    gte: 5\n"),
+                    "c");
+        rs->Finalize();
+        CHECK(rs->SupportedCount() == 2);
+        const RuleInfo* base = nullptr;
+        for (const auto& r : rs->Rules())
+            if (r->id == "ren") base = r.get();
+        CHECK(base && !base->standalone);  // generate defaults to false
+        Correlator c(rs);
+        size_t fired = 0;
+        for (int i = 0; i < 4; ++i) {
+            TestEvent ev(Category::FileRename, 1000 + i * 1000);
+            ev.Set(Field::Image, "C:\\x\\enc.exe").Set(Field::TargetFilename, "C:\\d\\f" + std::to_string(i) + ".locked");
+            fired += Fire(c, *rs, ev, "mass");
+        }
+        CHECK(fired == 0);
+        // Another process does not count toward the first one's group.
+        TestEvent other(Category::FileRename, 4500);
+        other.Set(Field::Image, "C:\\x\\other.exe").Set(Field::TargetFilename, "C:\\d\\g.locked");
+        CHECK(Fire(c, *rs, other, "mass") == 0);
+        TestEvent fifth(Category::FileRename, 5000);
+        fifth.Set(Field::Image, "C:\\x\\enc.exe").Set(Field::TargetFilename, "C:\\d\\f5.locked");
+        CHECK(Fire(c, *rs, fifth, "mass") == 1);
+        // Outside the timespan the count starts over.
+        TestEvent late(Category::FileRename, 200000);
+        late.Set(Field::Image, "C:\\x\\enc.exe").Set(Field::TargetFilename, "C:\\d\\z.locked");
+        CHECK(Fire(c, *rs, late, "mass") == 0);
+    }
+    // value_count: distinct destination ports per source (port scan)
+    {
+        auto rs = std::make_shared<RuleSet>();
+        rs->AddYaml(CatRule("conn", "network_connection", "  sel:\n    Initiated: 'true'\n  condition: sel\n"), "r");
+        rs->AddYaml(Correlation("scan", "  type: value_count\n  rules: [conn]\n  group-by: [Image, DestinationIp]\n"
+                                        "  timespan: 30s\n  condition:\n    field: DestinationPort\n    gte: 3\n  generate: true\n"),
+                    "c");
+        rs->Finalize();
+        CHECK(rs->Rules()[0]->standalone);  // generate: true
+        Correlator c(rs);
+        size_t fired = 0;
+        const char* ports[] = {"80", "80", "443", "445"};
+        for (int i = 0; i < 4; ++i) {
+            TestEvent ev(Category::NetworkConnection, 1000 + i);
+            ev.Set(Field::Image, "C:\\x\\nmap.exe").Set(Field::Initiated, "true").Set(Field::DestinationIp, "10.0.0.5")
+                .Set(Field::DestinationPort, ports[i]);
+            fired += Fire(c, *rs, ev, "scan");
+        }
+        CHECK(fired == 1);
+    }
+    // temporal_ordered vs temporal
+    {
+        auto rs = std::make_shared<RuleSet>();
+        rs->AddYaml(CatRule("a", "process_creation", "  sel:\n    Image|endswith: '\\whoami.exe'\n  condition: sel\n"), "a");
+        rs->AddYaml(CatRule("b", "process_creation", "  sel:\n    Image|endswith: '\\net.exe'\n  condition: sel\n"), "b");
+        rs->AddYaml(Correlation("ord", "  type: temporal_ordered\n  rules: [a, b]\n  group-by: [User]\n  timespan: 5m\n"), "c");
+        rs->AddYaml(Correlation("any", "  type: temporal\n  rules: [a, b]\n  group-by: [User]\n  timespan: 5m\n"), "d");
+        rs->Finalize();
+        Correlator c(rs);
+        TestEvent net(Category::ProcessCreation, 1000), who(Category::ProcessCreation, 2000);
+        net.Set(Field::Image, "C:\\Windows\\System32\\net.exe").Set(Field::User, "CORP\\bob");
+        who.Set(Field::Image, "C:\\Windows\\System32\\whoami.exe").Set(Field::User, "CORP\\bob");
+        auto first = c.Process(net, rs->Evaluate(net));
+        CHECK(first.empty());
+        auto second = c.Process(who, rs->Evaluate(who));
+        std::set<std::string> ids;
+        for (const auto& m : second) ids.insert(m.rule->id);
+        CHECK(ids == (std::set<std::string>{"any"}));  // b then a: not in order
+    }
+    // Errors
+    {
+        RuleSet rs;
+        rs.AddYaml(Correlation("bad", "  type: event_count\n  rules: [missing]\n  timespan: 1m\n  condition:\n    gte: 2\n"), "c");
+        rs.Finalize();
+        CHECK(!rs.Rules()[0]->supported);
+        CHECK(rs.Rules()[0]->error.find("unknown") != std::string::npos);
+        RuleSet rs2;
+        rs2.AddYaml(Correlation("bad2", "  type: value_count\n  rules: [x]\n  timespan: 1m\n  condition:\n    gte: 2\n"), "c");
+        CHECK(rs2.Rules()[0]->error.find("field") != std::string::npos);
+        RuleSet rs3;
+        rs3.AddYaml(Correlation("bad3", "  type: event_count\n  rules: [x]\n  timespan: soon\n  condition:\n    gte: 2\n"), "c");
+        CHECK(rs3.Rules()[0]->error.find("timespan") != std::string::npos);
+    }
+}
+
 int main(int argc, char** argv) {
     TestBasicModifiers();
     TestWildcards();
@@ -353,6 +543,8 @@ int main(int argc, char** argv) {
     TestUnsupported();
     TestLazyFields();
     TestMetadataAndDisable();
+    TestCategories();
+    TestCorrelations();
     if (argc > 1) TestShippedRules(argv[1]);
     if (argc > 2) TestSamples(argv[1], argv[2]);
     std::printf("%d checks, %d failures\n", g_checks, g_failures);

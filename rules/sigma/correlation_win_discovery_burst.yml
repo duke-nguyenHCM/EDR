@@ -1,0 +1,25 @@
+title: Burst of Discovery Commands by One User
+id: 975bede1-7ef4-541b-bcf7-991085a64724
+status: experimental
+description: Three or more discovery commands (user, privilege, domain and credential enumeration) by the same user within five minutes, typical of hands-on-keyboard intrusions after initial access.
+author: Bastion Security
+date: 2026-11-30
+correlation:
+  type: event_count
+  rules:
+    - deeb32a5-5d6d-4092-b7d1-a26d7390cfc7
+    - e15231b0-9836-4d49-bb17-3c8dbf26bb83
+    - 308275f3-6b8f-40fd-9c26-8e373fb67d69
+  group-by:
+    - User
+  timespan: 5m
+  condition:
+    gte: 3
+  generate: true
+tags:
+  - attack.discovery
+  - attack.t1033
+  - attack.t1087
+falsepositives:
+  - Administrators troubleshooting accounts
+level: high

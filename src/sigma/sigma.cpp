@@ -5,6 +5,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
+#include <deque>
+#include <map>
+#include <optional>
+#include <set>
 #include <cstdlib>
 #include <functional>
 #include <regex>
@@ -49,12 +54,109 @@ constexpr FieldNameEntry kFieldNames[] = {
     {"Company", Field::Company},
     {"Description", Field::Description},
     {"FileVersion", Field::FileVersion},
+    {"TargetFilename", Field::TargetFilename},
+    {"SourceFilename", Field::SourceFilename},
+    {"EventType", Field::EventType},
+    {"TargetObject", Field::TargetObject},
+    {"Details", Field::Details},
+    {"Protocol", Field::Protocol},
+    {"Initiated", Field::Initiated},
+    {"SourceIp", Field::SourceIp},
+    {"SourcePort", Field::SourcePort},
+    {"SourceHostname", Field::SourceHostname},
+    {"DestinationIp", Field::DestinationIp},
+    {"DestinationPort", Field::DestinationPort},
+    {"DestinationHostname", Field::DestinationHostname},
+    {"DestinationIsIpv6", Field::DestinationIsIpv6},
+    {"QueryName", Field::QueryName},
+    {"QueryStatus", Field::QueryStatus},
+    {"QueryResults", Field::QueryResults},
+    {"ImageLoaded", Field::ImageLoaded},
+    {"Signed", Field::Signed},
+    {"Signature", Field::Signature},
+    {"SignatureStatus", Field::SignatureStatus},
+    {"SourceImage", Field::SourceImage},
+    {"TargetImage", Field::TargetImage},
+    {"SourceProcessId", Field::SourceProcessId},
+    {"TargetProcessId", Field::TargetProcessId},
+    {"SourceUser", Field::SourceUser},
+    {"TargetUser", Field::TargetUser},
+    {"StartAddress", Field::StartAddress},
+    {"StartModule", Field::StartModule},
+    {"StartFunction", Field::StartFunction},
+    {"GrantedAccess", Field::GrantedAccess},
 };
 static_assert(sizeof(kFieldNames) / sizeof(kFieldNames[0]) == kFieldCount, "field table mismatch");
 
-// Fields searched by keyword (field-less) selections.
-constexpr Field kKeywordFields[] = {Field::CommandLine, Field::Image, Field::OriginalFileName,
-                                    Field::ParentCommandLine, Field::ParentImage, Field::User};
+constexpr size_t kCategoryCount = static_cast<size_t>(Category::Count);
+
+struct CategoryInfo {
+    const char* name;
+    std::vector<Field> fields;    // fields defined for the event type
+    std::vector<Field> keywords;  // fields searched by keyword (field-less) selections
+};
+
+// Order must match enum Category.
+const std::array<CategoryInfo, kCategoryCount>& Categories() {
+    using F = Field;
+    static const std::array<CategoryInfo, kCategoryCount> table = [] {
+        const std::vector<F> peInfo = {F::Hashes, F::Md5, F::Sha1, F::Sha256, F::Signed, F::Signature,
+                                       F::SignatureStatus, F::OriginalFileName, F::Description, F::Product,
+                                       F::Company, F::FileVersion};
+        auto with = [](std::vector<F> a, const std::vector<F>& b) {
+            a.insert(a.end(), b.begin(), b.end());
+            return a;
+        };
+        const std::vector<F> registry = {F::Image, F::ProcessId, F::User, F::EventType, F::TargetObject, F::Details};
+        return std::array<CategoryInfo, kCategoryCount>{{
+            {"process_creation",
+             {F::Image, F::OriginalFileName, F::CommandLine, F::CurrentDirectory, F::User, F::IntegrityLevel,
+              F::LogonId, F::TerminalSessionId, F::ProcessId, F::ParentProcessId, F::ParentImage,
+              F::ParentCommandLine, F::ParentUser, F::Hashes, F::Md5, F::Sha1, F::Sha256, F::Imphash, F::Product,
+              F::Company, F::Description, F::FileVersion},
+             {F::CommandLine, F::Image, F::OriginalFileName, F::ParentCommandLine, F::ParentImage, F::User}},
+            {"file_event", {F::Image, F::ProcessId, F::User, F::TargetFilename}, {F::Image, F::TargetFilename}},
+            {"file_rename",
+             {F::Image, F::ProcessId, F::User, F::TargetFilename, F::SourceFilename},
+             {F::Image, F::TargetFilename, F::SourceFilename}},
+            {"file_delete", {F::Image, F::ProcessId, F::User, F::TargetFilename}, {F::Image, F::TargetFilename}},
+            {"registry_add", registry, {F::Image, F::TargetObject}},
+            {"registry_set", registry, {F::Image, F::TargetObject, F::Details}},
+            {"registry_delete", registry, {F::Image, F::TargetObject}},
+            {"network_connection",
+             {F::Image, F::ProcessId, F::User, F::Protocol, F::Initiated, F::SourceIp, F::SourcePort,
+              F::SourceHostname, F::DestinationIp, F::DestinationPort, F::DestinationHostname,
+              F::DestinationIsIpv6},
+             {F::Image, F::DestinationIp, F::DestinationHostname}},
+            {"dns_query",
+             {F::Image, F::ProcessId, F::User, F::QueryName, F::QueryStatus, F::QueryResults},
+             {F::Image, F::QueryName, F::QueryResults}},
+            {"image_load", with({F::Image, F::ProcessId, F::User, F::ImageLoaded}, peInfo), {F::Image, F::ImageLoaded}},
+            {"driver_load",
+             {F::ImageLoaded, F::Hashes, F::Md5, F::Sha1, F::Sha256, F::Signed, F::Signature, F::SignatureStatus},
+             {F::ImageLoaded}},
+            {"create_remote_thread",
+             {F::SourceImage, F::TargetImage, F::SourceProcessId, F::TargetProcessId, F::SourceUser, F::TargetUser,
+              F::StartAddress, F::StartModule, F::StartFunction},
+             {F::SourceImage, F::TargetImage, F::StartModule}},
+            {"process_access",
+             {F::SourceImage, F::TargetImage, F::SourceProcessId, F::TargetProcessId, F::SourceUser, F::TargetUser,
+              F::GrantedAccess},
+             {F::SourceImage, F::TargetImage}},
+        }};
+    }();
+    return table;
+}
+
+constexpr uint32_t Bit(Category c) { return 1u << static_cast<uint32_t>(c); }
+constexpr uint32_t kRegistryMask = Bit(Category::RegistryAdd) | Bit(Category::RegistrySet) | Bit(Category::RegistryDelete);
+
+// Logsource category of a rule -> event categories it applies to.
+uint32_t RuleCategoryMask(const std::string& category) {
+    if (category == "registry_event") return kRegistryMask;
+    auto c = CategoryFromName(category);
+    return c ? Bit(*c) : 0;
+}
 
 class SigmaError : public std::runtime_error {
 public:
@@ -62,6 +164,24 @@ public:
 };
 
 }  // namespace
+
+const char* CategoryName(Category c) {
+    auto i = static_cast<size_t>(c);
+    return i < kCategoryCount ? Categories()[i].name : "?";
+}
+
+std::optional<Category> CategoryFromName(const std::string& name) {
+    for (size_t i = 0; i < kCategoryCount; ++i)
+        if (name == Categories()[i].name) return static_cast<Category>(i);
+    return std::nullopt;
+}
+
+bool FieldInCategory(Field field, Category category) {
+    auto i = static_cast<size_t>(category);
+    if (i >= kCategoryCount) return false;
+    const auto& fields = Categories()[i].fields;
+    return std::find(fields.begin(), fields.end(), field) != fields.end();
+}
 
 const char* FieldName(Field f) {
     auto i = static_cast<size_t>(f);
@@ -106,7 +226,9 @@ Level LevelFromName(const std::string& name) {
 
 class EventView {
 public:
-    explicit EventView(const IEvent& event) : event_(event) {}
+    explicit EventView(const IEvent& event) : event_(event), category_(event.GetCategory()) {}
+
+    Category category() const { return category_; }
 
     const std::wstring* Raw(Field f) {
         auto i = static_cast<size_t>(f);
@@ -131,6 +253,7 @@ public:
 
 private:
     const IEvent& event_;
+    Category category_;
     std::array<const std::wstring*, kFieldCount> raw_{};
     std::array<bool, kFieldCount> fetched_{};
     std::array<bool, kFieldCount> lowered_{};
@@ -192,8 +315,24 @@ using namespace detail;
 
 struct CompiledRule {
     const RuleInfo* info = nullptr;
+    uint32_t categories = 0;  // bit per Category the rule applies to
     std::vector<Selection> selections;
     std::unique_ptr<CondNode> condition;
+};
+
+enum class CorrelationType : uint8_t { EventCount, ValueCount, Temporal, TemporalOrdered };
+
+struct CompiledCorrelation {
+    RuleInfo* info = nullptr;
+    CorrelationType type = CorrelationType::EventCount;
+    std::vector<std::string> ruleRefs;           // names or ids, as written
+    std::vector<const RuleInfo*> rules;          // resolved by Finalize()
+    std::vector<Field> groupBy;
+    int64_t timespanMs = 0;
+    std::optional<Field> valueField;             // value_count
+    std::string op = "gte";                      // gt, gte, lt, lte, eq, neq
+    double threshold = 1;
+    bool generate = false;                       // base rules also alert on their own
 };
 
 // ---------------------------------------------------------------------------
@@ -330,7 +469,7 @@ bool MatchPattern(const Pattern& p, EventView& view, Field f) {
 bool MatchFieldCond(const FieldCond& fc, EventView& view) {
     auto matchOne = [&](const Pattern& p) {
         if (!fc.keyword) return MatchPattern(p, view, fc.field);
-        for (Field kf : kKeywordFields) {
+        for (Field kf : Categories()[static_cast<size_t>(view.category())].keywords) {
             if (MatchPattern(p, view, kf)) return true;
         }
         return false;
@@ -964,6 +1103,92 @@ std::vector<std::string> StringList(const YAML::Node& n, const char* key) {
     return out;
 }
 
+// Every field a rule uses must exist in (one of) its event types.
+void ValidateFields(const CompiledRule& rule) {
+    auto defined = [&](Field f) {
+        for (size_t c = 0; c < kCategoryCount; ++c)
+            if ((rule.categories & (1u << c)) && FieldInCategory(f, static_cast<Category>(c))) return true;
+        return false;
+    };
+    for (const auto& sel : rule.selections)
+        for (const auto& alt : sel.alternatives)
+            for (const auto& fc : alt) {
+                if (!fc.keyword && !defined(fc.field))
+                    throw SigmaError(std::string("unsupported field '") + FieldName(fc.field) + "' for this log source");
+                for (const auto& p : fc.patterns)
+                    if (p.op == Op::FieldRef && !defined(p.ref))
+                        throw SigmaError(std::string("unsupported fieldref '") + FieldName(p.ref) + "'");
+            }
+}
+
+int64_t ParseTimespan(const std::string& s) {
+    if (s.size() < 2) throw SigmaError("invalid timespan '" + s + "'");
+    char unit = s.back();
+    long long n = 0;
+    try {
+        n = std::stoll(s.substr(0, s.size() - 1));
+    } catch (...) {
+        throw SigmaError("invalid timespan '" + s + "'");
+    }
+    if (n <= 0) throw SigmaError("invalid timespan '" + s + "'");
+    switch (unit) {
+        case 's': return n * 1000;
+        case 'm': return n * 60 * 1000;
+        case 'h': return n * 3600 * 1000;
+        case 'd': return n * 86400 * 1000;
+        default: throw SigmaError("invalid timespan unit in '" + s + "'");
+    }
+}
+
+std::unique_ptr<CompiledCorrelation> CompileCorrelation(const YAML::Node& doc, RuleInfo* info) {
+    auto c = std::make_unique<CompiledCorrelation>();
+    c->info = info;
+    const YAML::Node corr = doc["correlation"];
+    if (!corr.IsMap()) throw SigmaError("correlation must be a map");
+    std::string type = ScalarOr(corr, "type");
+    if (type == "event_count") c->type = CorrelationType::EventCount;
+    else if (type == "value_count") c->type = CorrelationType::ValueCount;
+    else if (type == "temporal") c->type = CorrelationType::Temporal;
+    else if (type == "temporal_ordered") c->type = CorrelationType::TemporalOrdered;
+    else throw SigmaError("unsupported correlation type '" + type + "'");
+    if (corr["aliases"]) throw SigmaError("correlation aliases are not supported");
+    c->ruleRefs = StringList(corr, "rules");
+    if (c->ruleRefs.empty()) throw SigmaError("correlation needs 'rules'");
+    for (const auto& g : StringList(corr, "group-by")) {
+        auto f = FieldFromName(g);
+        if (!f) throw SigmaError("unsupported group-by field '" + g + "'");
+        c->groupBy.push_back(*f);
+    }
+    c->timespanMs = ParseTimespan(ScalarOr(corr, "timespan"));
+    std::string generate = text::LowerAscii(ScalarOr(corr, "generate", ScalarOr(doc, "generate", "false")));
+    c->generate = generate == "true" || generate == "yes";
+
+    const YAML::Node cond = corr["condition"];
+    if (c->type == CorrelationType::EventCount || c->type == CorrelationType::ValueCount) {
+        if (!cond || !cond.IsMap()) throw SigmaError("correlation needs a condition map");
+        bool haveOp = false;
+        for (const auto& kv : cond) {
+            std::string key = kv.first.Scalar();
+            if (key == "field") {
+                auto f = FieldFromName(kv.second.Scalar());
+                if (!f) throw SigmaError("unsupported value_count field '" + kv.second.Scalar() + "'");
+                c->valueField = *f;
+            } else if (key == "gt" || key == "gte" || key == "lt" || key == "lte" || key == "eq" || key == "neq") {
+                c->op = key;
+                if (!ParseNumber(text::Widen(kv.second.Scalar()), c->threshold))
+                    throw SigmaError("correlation condition needs a number");
+                haveOp = true;
+            } else {
+                throw SigmaError("unsupported correlation condition '" + key + "'");
+            }
+        }
+        if (!haveOp) throw SigmaError("correlation condition needs an operator");
+        if (c->type == CorrelationType::ValueCount && !c->valueField)
+            throw SigmaError("value_count needs condition.field");
+    }
+    return c;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -1004,23 +1229,35 @@ size_t RuleSet::AddYaml(const std::string& yaml, const std::string& sourceName) 
             info->falsepositives = StringList(doc, "falsepositives");
             if (info->id.empty()) info->id = sourceName + ":" + info->title;
 
-            if (doc["correlation"]) throw SigmaError("correlation rules are not supported");
+            info->name = ScalarOr(doc, "name");
             if (ScalarOr(doc, "action") == "global") throw SigmaError("legacy 'action: global' documents are not supported");
+
+            if (doc["correlation"]) {
+                // Resolved by Finalize(); unsupported until then.
+                correlations_.push_back(CompileCorrelation(doc, info.get()));
+                info->correlation = true;
+                info->error = "correlation not resolved";
+                infos_.push_back(std::move(info));
+                continue;
+            }
 
             const YAML::Node logsource = doc["logsource"];
             std::string category = logsource ? text::LowerAscii(ScalarOr(logsource, "category")) : "";
             std::string product = logsource ? text::LowerAscii(ScalarOr(logsource, "product")) : "";
-            if (category != "process_creation")
+            uint32_t categories = RuleCategoryMask(category);
+            if (categories == 0)
                 throw SigmaError("logsource category '" + (category.empty() ? std::string("<none>") : category) +
-                                 "' is not supported (only process_creation)");
+                                 "' is not supported");
             if (!product.empty() && product != "windows")
                 throw SigmaError("logsource product '" + product + "' is not supported");
+            info->category = category;
 
             const YAML::Node detection = doc["detection"];
             if (!detection || !detection.IsMap()) throw SigmaError("missing detection section");
             if (detection["timeframe"]) throw SigmaError("timeframe/aggregation is not supported");
 
             auto compiled = std::make_unique<CompiledRule>();
+            compiled->categories = categories;
             std::vector<std::string> conditions;
             for (const auto& kv : detection) {
                 const std::string key = kv.first.Scalar();
@@ -1035,6 +1272,7 @@ size_t RuleSet::AddYaml(const std::string& yaml, const std::string& sourceName) 
                 compiled->selections.push_back(CompileSelection(key, kv.second));
             }
             if (conditions.empty()) throw SigmaError("missing condition");
+            ValidateFields(*compiled);
             if (conditions.size() == 1) {
                 compiled->condition = ConditionParser(conditions[0], compiled->selections).Parse();
             } else {
@@ -1057,25 +1295,198 @@ size_t RuleSet::AddYaml(const std::string& yaml, const std::string& sourceName) 
     return added;
 }
 
+void RuleSet::Finalize() {
+    for (auto& corr : correlations_) {
+        RuleInfo* info = corr->info;
+        corr->rules.clear();
+        try {
+            for (const auto& ref : corr->ruleRefs) {
+                const RuleInfo* found = nullptr;
+                for (const auto& r : infos_) {
+                    if (r->correlation || !r->supported) continue;
+                    if ((!r->name.empty() && r->name == ref) || r->id == ref) {
+                        found = r.get();
+                        break;
+                    }
+                }
+                if (!found) throw SigmaError("correlation references unknown or unsupported rule '" + ref + "'");
+                corr->rules.push_back(found);
+            }
+            if (corr->rules.empty()) throw SigmaError("correlation has no rules");
+            // Group-by and value fields must exist in every referenced rule's event type.
+            for (const RuleInfo* r : corr->rules) {
+                uint32_t mask = RuleCategoryMask(r->category);
+                auto check = [&](Field f) {
+                    for (size_t c = 0; c < kCategoryCount; ++c)
+                        if ((mask & (1u << c)) && FieldInCategory(f, static_cast<Category>(c))) return;
+                    throw SigmaError(std::string("field '") + FieldName(f) + "' is not available in " + r->category);
+                };
+                for (Field f : corr->groupBy) check(f);
+                if (corr->valueField) check(*corr->valueField);
+            }
+            info->category = corr->rules.front()->category;
+            info->supported = true;
+            info->error.clear();
+        } catch (const std::exception& e) {
+            info->supported = false;
+            info->error = e.what();
+        }
+    }
+    // Base rules of a correlation with "generate: false" only feed it.
+    for (auto& r : infos_) r->standalone = true;
+    for (const auto& corr : correlations_) {
+        if (!corr->info->supported || corr->generate) continue;
+        for (const RuleInfo* r : corr->rules) const_cast<RuleInfo*>(r)->standalone = false;
+    }
+}
+
 void RuleSet::SetDisabled(const std::vector<std::string>& ids) { disabled_ = ids; }
 
 bool RuleSet::IsDisabled(const std::string& id) const {
     return std::find(disabled_.begin(), disabled_.end(), id) != disabled_.end();
 }
 
-size_t RuleSet::SupportedCount() const { return compiled_.size(); }
+size_t RuleSet::SupportedCount() const {
+    size_t n = compiled_.size();
+    for (const auto& c : correlations_)
+        if (c->info->supported) ++n;
+    return n;
+}
 
 std::vector<Match> RuleSet::Evaluate(const IEvent& event) const {
     std::vector<Match> matches;
     EventView view(event);
     std::vector<int8_t> cache;
+    const uint32_t category = Bit(event.GetCategory());
     for (const auto& rule : compiled_) {
+        if (!(rule->categories & category)) continue;
         if (!disabled_.empty() && IsDisabled(rule->info->id)) continue;
         cache.assign(rule->selections.size(), -1);
         EvalContext ctx{*rule, view, cache};
         if (ctx.Eval(*rule->condition)) matches.push_back(Match{rule->info});
     }
     return matches;
+}
+
+// ---------------------------------------------------------------------------
+// Correlator
+// ---------------------------------------------------------------------------
+
+namespace {
+
+constexpr size_t kMaxGroupsPerRule = 10000;
+constexpr size_t kMaxEntriesPerGroup = 4096;
+
+struct Entry {
+    int64_t time;
+    uint32_t rule;        // index into the correlation's rules
+    std::wstring value;   // value_count
+};
+
+int64_t NowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+bool Compare(const std::string& op, double value, double threshold) {
+    if (op == "gt") return value > threshold;
+    if (op == "gte") return value >= threshold;
+    if (op == "lt") return value < threshold;
+    if (op == "lte") return value <= threshold;
+    if (op == "eq") return value == threshold;
+    return value != threshold;  // neq
+}
+
+}  // namespace
+
+struct Correlator::State {
+    struct Group {
+        std::deque<Entry> entries;
+        int64_t lastSeen = 0;
+    };
+    std::vector<std::map<std::wstring, Group>> groups;  // per correlation rule
+};
+
+Correlator::Correlator(std::shared_ptr<const RuleSet> rules) : rules_(std::move(rules)), state_(std::make_unique<State>()) {
+    state_->groups.resize(rules_ ? rules_->correlations_.size() : 0);
+}
+
+Correlator::~Correlator() = default;
+
+std::vector<Match> Correlator::Process(const IEvent& event, const std::vector<Match>& matches) {
+    std::vector<Match> fired;
+    if (!rules_ || matches.empty() || rules_->correlations_.empty()) return fired;
+    const int64_t now = event.TimeMs() ? event.TimeMs() : NowMs();
+    EventView view(event);
+    std::lock_guard<std::mutex> lock(mu_);
+    for (size_t ci = 0; ci < rules_->correlations_.size(); ++ci) {
+        const CompiledCorrelation& corr = *rules_->correlations_[ci];
+        if (!corr.info->supported || rules_->IsDisabled(corr.info->id)) continue;
+        for (const auto& m : matches) {
+            auto it = std::find(corr.rules.begin(), corr.rules.end(), m.rule);
+            if (it == corr.rules.end()) continue;
+            uint32_t ruleIndex = static_cast<uint32_t>(it - corr.rules.begin());
+
+            std::wstring key;
+            for (Field f : corr.groupBy) {
+                const std::wstring* v = view.Lower(f);
+                key += v ? *v : std::wstring();
+                key += L'\x1f';
+            }
+            auto& groups = state_->groups[ci];
+            if (groups.size() >= kMaxGroupsPerRule && !groups.count(key)) {
+                // Evict the least recently seen group.
+                auto oldest = std::min_element(groups.begin(), groups.end(), [](const auto& a, const auto& b) {
+                    return a.second.lastSeen < b.second.lastSeen;
+                });
+                groups.erase(oldest);
+            }
+            State::Group& g = groups[key];
+            g.lastSeen = now;
+            Entry e{now, ruleIndex, {}};
+            if (corr.valueField) {
+                const std::wstring* v = view.Lower(*corr.valueField);
+                e.value = v ? *v : std::wstring();
+            }
+            g.entries.push_back(std::move(e));
+            while (!g.entries.empty() && (now - g.entries.front().time > corr.timespanMs ||
+                                          g.entries.size() > kMaxEntriesPerGroup))
+                g.entries.pop_front();
+
+            bool hit = false;
+            switch (corr.type) {
+                case CorrelationType::EventCount:
+                    hit = Compare(corr.op, static_cast<double>(g.entries.size()), corr.threshold);
+                    break;
+                case CorrelationType::ValueCount: {
+                    std::set<std::wstring> values;
+                    for (const auto& x : g.entries) values.insert(x.value);
+                    hit = Compare(corr.op, static_cast<double>(values.size()), corr.threshold);
+                    break;
+                }
+                case CorrelationType::Temporal: {
+                    std::vector<bool> seen(corr.rules.size(), false);
+                    for (const auto& x : g.entries) seen[x.rule] = true;
+                    hit = std::all_of(seen.begin(), seen.end(), [](bool b) { return b; });
+                    break;
+                }
+                case CorrelationType::TemporalOrdered: {
+                    uint32_t next = 0;
+                    for (const auto& x : g.entries)
+                        if (x.rule == next && ++next == corr.rules.size()) break;
+                    hit = next == corr.rules.size();
+                    break;
+                }
+            }
+            if (hit) {
+                fired.push_back(Match{corr.info});
+                groups.erase(key);  // fire once per burst
+                break;              // this correlation is done for this event
+            }
+        }
+    }
+    return fired;
 }
 
 }  // namespace bastion::sigma

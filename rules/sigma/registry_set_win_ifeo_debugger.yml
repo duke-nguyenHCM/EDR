@@ -1,0 +1,21 @@
+title: Image File Execution Options Debugger Hijack
+id: 7d92dd37-4e62-5ccb-b7ca-53efd39343e8
+status: experimental
+description: Detects a Debugger value under Image File Execution Options, used to hijack program launches (accessibility backdoors, persistence).
+author: Bastion Security
+date: 2026-11-30
+logsource:
+  category: registry_set
+  product: windows
+tags:
+  - attack.persistence
+  - attack.privilege-escalation
+  - attack.t1546.012
+detection:
+  selection:
+    TargetObject|contains: '\Image File Execution Options\'
+    TargetObject|endswith: '\Debugger'
+  condition: selection
+falsepositives:
+  - Developers attaching debuggers at process start
+level: high

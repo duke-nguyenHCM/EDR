@@ -1,0 +1,31 @@
+title: Script or Executable Dropped in Startup Folder
+id: d39933f2-d2a8-5cb8-8ef5-552e015fcc2a
+status: experimental
+description: Detects programs or scripts written to a Startup folder, which run at every logon.
+author: Bastion Security
+date: 2026-11-30
+logsource:
+  category: file_event
+  product: windows
+tags:
+  - attack.persistence
+  - attack.t1547.001
+detection:
+  selection:
+    TargetFilename|contains: '\Start Menu\Programs\Startup\'
+    TargetFilename|endswith:
+      - '.exe'
+      - '.scr'
+      - '.bat'
+      - '.cmd'
+      - '.vbs'
+      - '.vbe'
+      - '.js'
+      - '.jse'
+      - '.hta'
+      - '.ps1'
+      - '.wsf'
+  condition: selection
+falsepositives:
+  - Software installers that add their own startup entry
+level: high

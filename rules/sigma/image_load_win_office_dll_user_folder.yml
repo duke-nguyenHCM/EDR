@@ -1,0 +1,29 @@
+title: Office Application Loads DLL from User-Writable Folder
+id: 876f32fa-c073-56b3-8c42-80ed0286bcad
+status: experimental
+description: Detects Office applications loading libraries from temporary or public folders, typical of DLL side-loading and document exploits.
+author: Bastion Security
+date: 2026-11-30
+logsource:
+  category: image_load
+  product: windows
+tags:
+  - attack.defense-evasion
+  - attack.t1574.002
+  - attack.execution
+detection:
+  selection:
+    Image|endswith:
+      - '\winword.exe'
+      - '\excel.exe'
+      - '\powerpnt.exe'
+      - '\outlook.exe'
+    ImageLoaded|contains:
+      - '\AppData\Local\Temp\'
+      - '\Users\Public\'
+      - '\Windows\Temp\'
+      - '\Downloads\'
+  condition: selection
+falsepositives:
+  - Add-ins installed to user folders
+level: high

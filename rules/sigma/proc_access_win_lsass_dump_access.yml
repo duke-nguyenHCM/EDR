@@ -1,0 +1,35 @@
+title: LSASS Opened with Memory Read Access
+id: 16345ad9-7825-5e6c-a60b-25949ab197eb
+status: experimental
+description: Detects processes opening LSASS with rights that allow reading its memory, as credential dumpers (Mimikatz, procdump, comsvcs MiniDump) do.
+author: Bastion Security
+date: 2026-11-30
+logsource:
+  category: process_access
+  product: windows
+tags:
+  - attack.credential-access
+  - attack.t1003.001
+detection:
+  selection:
+    TargetImage|endswith: '\lsass.exe'
+    GrantedAccess|contains:
+      - '0x1010'
+      - '0x1410'
+      - '0x1438'
+      - '0x143a'
+      - '0x1fffff'
+      - '0x1f1fff'
+      - '0x1f3fff'
+  filter_system:
+    SourceImage|startswith:
+      - 'C:\Windows\System32\'
+      - 'C:\Windows\SysWOW64\'
+      - 'C:\ProgramData\Microsoft\Windows Defender\'
+      - 'C:\Program Files\Windows Defender\'
+  filter_wer:
+    SourceImage|endswith: '\WerFault.exe'
+  condition: selection and not 1 of filter_*
+falsepositives:
+  - Backup or security software reading LSASS
+level: high

@@ -1,0 +1,32 @@
+title: Known Vulnerable Driver Loaded
+id: 2c6f569d-1ed5-5186-a17c-10ae003d8239
+status: experimental
+description: Detects loading of signed drivers with known vulnerabilities that attackers bring along to disable security products (BYOVD).
+author: Bastion Security
+date: 2026-11-30
+logsource:
+  category: driver_load
+  product: windows
+tags:
+  - attack.privilege-escalation
+  - attack.defense-evasion
+  - attack.t1068
+  - attack.t1562.001
+detection:
+  selection:
+    ImageLoaded|endswith:
+      - '\RTCore64.sys'
+      - '\gdrv.sys'
+      - '\dbutil_2_3.sys'
+      - '\iqvw64e.sys'
+      - '\mhyprot2.sys'
+      - '\kprocesshacker.sys'
+      - '\Capcom.sys'
+      - '\AsIO.sys'
+      - '\WinRing0x64.sys'
+      - '\zamguard64.sys'
+      - '\aswArPot.sys'
+  condition: selection
+falsepositives:
+  - Hardware utilities that ship these drivers
+level: critical

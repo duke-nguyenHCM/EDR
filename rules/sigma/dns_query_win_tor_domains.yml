@@ -1,0 +1,25 @@
+title: DNS Query for Tor Hidden Service Gateway
+id: 7cc8016a-7ac4-536b-8786-affe424a2cd5
+status: experimental
+description: Detects resolution of Tor onion addresses or tor2web gateways, used by ransomware and malware command and control.
+author: Bastion Security
+date: 2026-11-30
+logsource:
+  category: dns_query
+  product: windows
+tags:
+  - attack.command-and-control
+  - attack.t1090.003
+detection:
+  selection:
+    QueryName|endswith:
+      - '.onion'
+      - '.tor2web.org'
+      - '.onion.to'
+      - '.onion.ws'
+      - '.onion.pet'
+      - '.onion.ly'
+  condition: selection
+falsepositives:
+  - Users deliberately browsing Tor gateways
+level: high

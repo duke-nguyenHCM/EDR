@@ -1,0 +1,32 @@
+title: PowerShell Engine Loaded by Unusual Process
+id: ae017144-e896-548e-a2cb-d3baaee16eeb
+status: experimental
+description: Detects the PowerShell automation DLL loaded into a process that is not a PowerShell host, as done by unmanaged PowerShell tooling.
+author: Bastion Security
+date: 2026-11-30
+logsource:
+  category: image_load
+  product: windows
+tags:
+  - attack.execution
+  - attack.t1059.001
+detection:
+  selection:
+    ImageLoaded|endswith:
+      - '\System.Management.Automation.dll'
+      - '\System.Management.Automation.ni.dll'
+  filter_hosts:
+    Image|endswith:
+      - '\powershell.exe'
+      - '\pwsh.exe'
+      - '\powershell_ise.exe'
+      - '\WmiPrvSE.exe'
+      - '\wsmprovhost.exe'
+      - '\sdiagnhost.exe'
+      - '\ServerManager.exe'
+      - '\devenv.exe'
+      - '\Code.exe'
+  condition: selection and not filter_hosts
+falsepositives:
+  - Management tools that host PowerShell
+level: medium

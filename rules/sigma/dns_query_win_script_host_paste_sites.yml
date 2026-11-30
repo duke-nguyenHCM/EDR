@@ -1,0 +1,38 @@
+title: Script Host or LOLBin Resolves Paste or Tunnel Service
+id: 40bd0033-4b31-5e26-853c-ddb4233ee88d
+status: experimental
+description: Detects scripting engines and abused Windows binaries resolving paste sites, file drops or tunnelling services used for payload staging and command and control.
+author: Bastion Security
+date: 2026-11-30
+logsource:
+  category: dns_query
+  product: windows
+tags:
+  - attack.command-and-control
+  - attack.t1102
+  - attack.t1105
+detection:
+  selection_image:
+    Image|endswith:
+      - '\powershell.exe'
+      - '\pwsh.exe'
+      - '\wscript.exe'
+      - '\cscript.exe'
+      - '\mshta.exe'
+      - '\certutil.exe'
+      - '\regsvr32.exe'
+      - '\rundll32.exe'
+  selection_domain:
+    QueryName|endswith:
+      - 'pastebin.com'
+      - 'paste.ee'
+      - 'transfer.sh'
+      - 'ngrok.io'
+      - 'ngrok-free.app'
+      - 'trycloudflare.com'
+      - 'anonfiles.com'
+      - 'temp.sh'
+  condition: all of selection_*
+falsepositives:
+  - Administrative scripts fetching content from paste sites
+level: high

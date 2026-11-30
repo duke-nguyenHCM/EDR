@@ -1,0 +1,24 @@
+title: Remote Thread Created in LSASS
+id: bda09c53-2e46-5d1e-b614-463345159ad7
+status: experimental
+description: Detects a thread being created in the LSASS process by another process, used to dump or tamper with credentials.
+author: Bastion Security
+date: 2026-11-30
+logsource:
+  category: create_remote_thread
+  product: windows
+tags:
+  - attack.credential-access
+  - attack.t1003.001
+  - attack.t1055
+detection:
+  selection:
+    TargetImage|endswith: '\lsass.exe'
+  filter_system:
+    SourceImage|endswith:
+      - '\csrss.exe'
+      - '\wininit.exe'
+  condition: selection and not filter_system
+falsepositives:
+  - Unknown
+level: critical

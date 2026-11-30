@@ -1,0 +1,25 @@
+title: File Renamed by Process Outside System and Program Folders
+id: 3a9e0b64-dc23-5550-bed5-a616c688774c
+name: user_process_file_rename
+status: experimental
+description: 'Building block for the mass rename correlation - renames performed by programs that do not live in Windows or Program Files folders.'
+author: Bastion Security
+date: 2026-11-30
+logsource:
+  category: file_rename
+  product: windows
+tags:
+  - attack.impact
+  - attack.t1486
+detection:
+  selection:
+    TargetFilename|contains: '\Users\'
+  filter_system:
+    Image|startswith:
+      - 'C:\Windows\'
+      - 'C:\Program Files\'
+      - 'C:\Program Files (x86)\'
+  condition: selection and not filter_system
+falsepositives:
+  - Portable tools renaming files in bulk
+level: low

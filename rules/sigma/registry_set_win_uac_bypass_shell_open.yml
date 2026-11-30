@@ -1,0 +1,23 @@
+title: UAC Bypass via Shell Open Command Hijack
+id: a3108ecd-6be8-5195-a802-8e58f0027666
+status: experimental
+description: Detects writes to per-user shell open commands of ms-settings or file handlers abused by fodhelper/computerdefaults/sdclt UAC bypasses.
+author: Bastion Security
+date: 2026-11-30
+logsource:
+  category: registry_set
+  product: windows
+tags:
+  - attack.privilege-escalation
+  - attack.t1548.002
+detection:
+  selection:
+    TargetObject|contains:
+      - '\Classes\ms-settings\shell\open\command'
+      - '\Classes\exefile\shell\open\command'
+      - '\Classes\Folder\shell\open\command'
+      - '\Classes\mscfile\shell\open\command'
+  condition: selection
+falsepositives:
+  - Unknown
+level: high
