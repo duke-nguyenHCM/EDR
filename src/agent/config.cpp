@@ -114,11 +114,26 @@ void PolicyFromJson(const json& j, Policy& p) {
     getBool("archiveScanning", p.archiveScanning);
     getBool("amsiScanning", p.amsiScanning);
     getBool("exploitProtection", p.exploitProtection);
-    if (j.contains("exploitProtectionApps") && j["exploitProtectionApps"].is_array()) {
-        p.exploitProtectionApps.clear();
-        for (const auto& e : j["exploitProtectionApps"])
-            if (e.is_string() && !e.get<std::string>().empty() && e.get<std::string>().find_first_of("\\/") == std::string::npos)
-                p.exploitProtectionApps.push_back(text::Widen(e.get<std::string>()));
+    if (j.contains("exploitProtectionApps")) {
+        json list = j["exploitProtectionApps"];
+        if (list.is_string()) {  // "a.exe,b.exe" (command line friendly form)
+            std::string v = list.get<std::string>();
+            list = json::array();
+            for (size_t start = 0; start <= v.size();) {
+                size_t end = v.find(',', start);
+                if (end == std::string::npos) end = v.size();
+                std::string item(text::Trim(v.substr(start, end - start)));
+                if (!item.empty()) list.push_back(item);
+                start = end + 1;
+            }
+        }
+        if (list.is_array()) {
+            p.exploitProtectionApps.clear();
+            for (const auto& e : list)
+                if (e.is_string() && !e.get<std::string>().empty() &&
+                    e.get<std::string>().find_first_of("\\/") == std::string::npos)
+                    p.exploitProtectionApps.push_back(text::Widen(e.get<std::string>()));
+        }
     }
     getBool("tamperProtection", p.tamperProtection);
     getInt("eventRetentionDays", p.eventRetentionDays, 1, 365);

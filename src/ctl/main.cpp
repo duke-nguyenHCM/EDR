@@ -30,7 +30,8 @@ struct Args {
 
 Args Parse(int argc, wchar_t** argv) {
     static const char* kValueOptions[] = {"passphrase", "current", "limit", "search", "minutes", "install-dir",
-                                          "data-dir",   "kind",    "name",  "status", "type"};
+                                          "data-dir",   "kind",    "name",  "status", "type",
+                                          "category"};
     Args a;
     for (int i = 1; i < argc; ++i) {
         std::string s = text::Narrow(argv[i]);
@@ -66,6 +67,8 @@ void Usage() {
         "  threats [--status active|mitigated|resolved|all] [--limit N] [--search TEXT]\n"
         "  resolve <threat-id>|--all           mark threats as resolved\n"
         "  events [--limit N] [--search TEXT]   recent process events\n"
+        "  telemetry [--category C] [--search TEXT] [--limit N] [--json]\n"
+        "                                      file, registry, network, DNS, image, thread, access events\n"
         "  processes                           running processes known to the agent\n"
         "  kill <pid> [--tree]                 terminate a process (and its children)\n\n"
         "Scanning (EPP)\n"
@@ -198,6 +201,26 @@ int CmdEvents(const Args& a) {
         if (cmd.empty()) cmd = Str(e, "image");
         printf("%-19s %-7lld %-7lld %-9s %-28s %s\n", TimeStr(e.value("ts", int64_t(0))).c_str(), e.value("pid", 0LL),
                e.value("ppid", 0LL), Str(e, "verdict").c_str(), Fit(Str(e, "user"), 28).c_str(), Fit(cmd, 120).c_str());
+    }
+    return 0;
+}
+
+int CmdTelemetry(const Args& a) {
+    json out;
+    json args = {{"limit", std::stoll(a.Get("limit", "50"))}, {"search", a.Get("search")}, {"category", a.Get("category")}};
+    if (!Connect() || !Call("telemetry.list", args, out)) return 1;
+    if (a.Has("json")) {
+        printf("%s\n", out["items"].dump(2, ' ', false, json::error_handler_t::replace).c_str());
+        return 0;
+    }
+    printf("%-19s %-22s %-7s %-8s %-30s %s\n", "TIME", "CATEGORY", "PID", "VERDICT", "PROCESS", "TARGET");
+    for (const auto& t : out["items"]) {
+        std::string image = Str(t, "image");
+        size_t slash = image.find_last_of("\\/");
+        if (slash != std::string::npos) image = image.substr(slash + 1);
+        printf("%-19s %-22s %-7lld %-8s %-30s %s\n", TimeStr(t.value("ts", int64_t(0))).c_str(),
+               Str(t, "category").c_str(), t.value("pid", 0LL), Str(t, "verdict").c_str(), Fit(image, 30).c_str(),
+               Fit(Str(t, "target"), 140).c_str());
     }
     return 0;
 }
@@ -577,6 +600,7 @@ int wmain(int argc, wchar_t** argv) {
             return 0;
         }
         if (cmd == "events") return CmdEvents(a);
+        if (cmd == "telemetry") return CmdTelemetry(a);
         if (cmd == "processes") return CmdProcesses();
         if (cmd == "kill") return CmdKill(a);
         if (cmd == "scan") return CmdScan(a);

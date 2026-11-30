@@ -10,6 +10,10 @@
       * custom YARA and Sigma rules can be imported and take effect
       * real-time scanning: infected files are deleted after they are written,
         cannot be read or loaded as a DLL, and unchanged files are not rescanned
+      * telemetry: file, registry, LSASS access, remote thread, DNS and network
+        events are recorded; behaviour and correlation rules fire and terminate
+      * memory scanning, archive scanning and AMSI script blocking
+      * exploit protection settings are applied, follow policy and reach new processes
       * tamper protection cannot be disabled without the passphrase
       * the console starts
       * uninstall is refused with a wrong passphrase and succeeds with the right one
@@ -236,6 +240,159 @@ public static extern bool FreeLibrary(IntPtr module);
         Invoke-Ctl policy set onWriteScan=true | Out-Null
     }
 
+    # ------------------------------------------------------------------ telemetry and behaviour
+    Write-Host "==> Telemetry" -ForegroundColor Cyan
+    # Child scripts run in their own PowerShell so a process the agent terminates is never this one.
+    function Start-ChildScript([string]$name, [string]$body) {
+        $file = Join-Path $WorkDir "$name.ps1"
+        Set-Content -Path $file -Encoding ascii -Value $body
+        $p = Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$file`"" `
+            -RedirectStandardOutput (Join-Path $LogDir "$name.out.txt") -RedirectStandardError (Join-Path $LogDir "$name.err.txt") `
+            -NoNewWindow -PassThru
+        $null = $p.Handle   # keep the handle so ExitCode stays available
+        return $p
+    }
+    function Find-Telemetry([string]$category, [string]$text, [int]$seconds = 20) {
+        $found = Wait-Until {
+            $json = & $Ctl telemetry --category $category --search $text --limit 20 --json 2>$null | Out-String
+            $json -match [regex]::Escape($text.Replace('\', '\\'))
+        } $seconds
+        if (-not $found) { Invoke-Ctl telemetry --category $category --limit 10 | Out-Null }
+        return $found
+    }
+    Add-Type -Namespace BstSmoke -Name Proc -MemberDefinition @'
+[DllImport("kernel32.dll", SetLastError = true)]
+public static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+[DllImport("kernel32.dll")]
+public static extern bool CloseHandle(IntPtr handle);
+[DllImport("kernel32.dll", SetLastError = true)]
+public static extern bool GetProcessMitigationPolicy(IntPtr process, int policy, out uint flags, IntPtr size);
+'@
+    function Find-Threat([string]$pattern, [int]$seconds = 20) {
+        return Wait-Until { (& $Ctl threats --status all --limit 100 2>&1 | Out-String) -match $pattern } $seconds
+    }
+    # File activity.
+    $tf = Join-Path $WorkDir "telemetry-file.txt"
+    Set-Content -Path $tf -Value "telemetry"
+    Rename-Item $tf "telemetry-renamed.txt"
+    Remove-Item (Join-Path $WorkDir "telemetry-renamed.txt")
+    Check "telemetry: file created" (Find-Telemetry file_event "telemetry-file.txt")
+    Check "telemetry: file renamed" (Find-Telemetry file_rename "telemetry-renamed.txt")
+    Check "telemetry: file deleted" (Find-Telemetry file_delete "telemetry-renamed.txt")
+
+    # Registry persistence location (value data outside user-writable folders: no rule fires).
+    $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+    Set-ItemProperty -Path $run -Name "BastionSmokeRun" -Value "C:\Program Files\BastionSmoke\tool.exe"
+    Remove-ItemProperty -Path $run -Name "BastionSmokeRun"
+    Check "telemetry: registry value set" (Find-Telemetry registry_set "BastionSmokeRun")
+    Check "telemetry: registry value deleted" (Find-Telemetry registry_delete "BastionSmokeRun")
+
+    # Handle to LSASS with PROCESS_VM_READ only (no credential-dumping rule matches 0x10).
+    $lsass = (Get-Process lsass).Id
+    $h = [BstSmoke.Proc]::OpenProcess(0x10, $false, $lsass)
+    if ($h -ne [IntPtr]::Zero) { [BstSmoke.Proc]::CloseHandle($h) | Out-Null }
+    Check "telemetry: LSASS access recorded" (Find-Telemetry process_access "lsass.exe") "OpenProcess handle $h"
+
+    # Remote thread from PowerShell (a high rule): the injecting child is terminated.
+    $inject = Start-ChildScript "inject" @'
+Add-Type -Namespace BstInj -Name Native -MemberDefinition @"
+[DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr OpenProcess(uint a, bool i, int pid);
+[DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr CreateRemoteThread(IntPtr p, IntPtr sa, UIntPtr ss, IntPtr start, IntPtr arg, uint f, IntPtr id);
+[DllImport("kernel32.dll", CharSet = CharSet.Ansi)] public static extern IntPtr GetProcAddress(IntPtr m, string n);
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr GetModuleHandleW(string n);
+"@
+$target = Start-Process ping.exe -ArgumentList "-n 30 127.0.0.1" -WindowStyle Hidden -PassThru
+Start-Sleep -Seconds 1
+$h = [BstInj.Native]::OpenProcess(0x1F0FFF, $false, $target.Id)
+$sleep = [BstInj.Native]::GetProcAddress([BstInj.Native]::GetModuleHandleW("kernel32.dll"), "Sleep")
+$t = [BstInj.Native]::CreateRemoteThread($h, [IntPtr]::Zero, [UIntPtr]::Zero, $sleep, [IntPtr]::Zero, 0, [IntPtr]::Zero)
+"thread $t"
+Start-Sleep -Seconds 25
+Stop-Process -Id $target.Id -ErrorAction SilentlyContinue
+'@
+    Check "telemetry: remote thread recorded" (Find-Telemetry create_remote_thread "ping.exe" 30)
+    Check "behaviour: remote thread from PowerShell detected" (Find-Threat "Remote Thread Created by Script Host")
+    $inject.WaitForExit(30000) | Out-Null
+    Check "behaviour: injecting process terminated" ($inject.HasExited -and $inject.ExitCode -ne 0) "exit $($inject.ExitCode)"
+    Get-Process ping -ErrorAction SilentlyContinue | Stop-Process -ErrorAction SilentlyContinue
+
+    # Network and DNS (ETW).
+    try { [Net.Dns]::GetHostAddresses("www.example.com") | Out-Null } catch {}
+    try {
+        $tcp = [Net.Sockets.TcpClient]::new()
+        $tcp.Connect("www.example.com", 443)
+        $tcp.Dispose()
+    } catch { Write-Host "  connect failed: $_" }
+    Check "telemetry: DNS query recorded" (Find-Telemetry dns_query "www.example.com" 30)
+    Check "telemetry: network connection recorded" (Find-Telemetry network_connection ":443" 30)
+
+    # Correlation: three discovery commands by one user within five minutes.
+    foreach ($c in @("whoami.exe /all", "cmdkey.exe /list", "net.exe group `"domain admins`" /domain")) {
+        $exe, $rest = $c -split " ", 2
+        $p = Start-Process $exe -ArgumentList $rest -WindowStyle Hidden -PassThru
+        if (-not $p.WaitForExit(30000)) { $p | Stop-Process -ErrorAction SilentlyContinue }
+    }
+    Check "correlation: discovery burst detected" (Find-Threat "Burst of Discovery Commands")
+
+    # ------------------------------------------------------------------ memory, archives, AMSI
+    Write-Host "==> Memory, archive and script scanning" -ForegroundColor Cyan
+    $holder = Start-ChildScript "memory-holder" @"
+`$b = [Text.Encoding]::ASCII.GetBytes('BASTION-CI-' + 'CUSTOM-MARKER-93f1')
+Start-Sleep -Seconds 60
+`$b.Length
+"@
+    Start-Sleep -Seconds 4
+    $mem = Invoke-Ctl scan memory $holder.Id
+    Check "memory scan: marker found in process memory" ($mem -match "Ci_Custom_Marker")
+    $holder.WaitForExit(15000) | Out-Null
+    Check "memory scan: process terminated" ($holder.HasExited -and $holder.ExitCode -ne 0) "exit $($holder.ExitCode)"
+
+    # Archive: EICAR inside a zip is found and the archive removed.
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $zip = Join-Path $WorkDir "archive-test.zip"
+    Invoke-Ctl policy set onWriteScan=false | Out-Null
+    try {
+        $za = [IO.Compression.ZipFile]::Open($zip, "Create")
+        $entry = $za.CreateEntry("docs/readme.com")
+        $s = $entry.Open(); $s.Write($eicar, 0, $eicar.Length); $s.Dispose()
+        $za.Dispose()
+        Invoke-Ctl scan $zip --wait | Out-Null
+        Check "archive scan: infected archive removed" (Wait-Until { -not (Test-Path $zip) } 15)
+        Check "archive scan: threat names the member" (Find-Threat "readme\.com")
+    } finally {
+        Invoke-Ctl policy set onWriteScan=true | Out-Null
+    }
+
+    # AMSI: a script carrying the AMSI test marker is blocked by the provider.
+    $amsi = Start-ChildScript "amsi-test" "Write-Output ('marker: ' + '$("BASTION-AMSI-" + "TEST-7F3A1C")')"
+    $amsi.WaitForExit(30000) | Out-Null
+    $amsiOut = Get-Content (Join-Path $LogDir "amsi-test.out.txt") -Raw -ErrorAction SilentlyContinue
+    Check "AMSI: script blocked" ($amsi.HasExited -and "$amsiOut" -notmatch "marker:") "exit $($amsi.ExitCode) output '$amsiOut'"
+    Check "AMSI: threat recorded" (Find-Threat "Bastion_Script_AMSI_Test")
+    $clean = Start-ChildScript "amsi-clean" "Write-Output ('clean ' + (Get-Date).Year)"
+    $clean.WaitForExit(30000) | Out-Null
+    Check "AMSI: clean script runs" ($clean.ExitCode -eq 0)
+
+    # ------------------------------------------------------------------ exploit protection
+    Write-Host "==> Exploit protection" -ForegroundColor Cyan
+    $ifeo = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options"
+    Check "exploit protection: applied to Office applications" `
+        ($null -ne (Get-ItemProperty "$ifeo\winword.exe" -Name MitigationOptions -ErrorAction SilentlyContinue))
+    Invoke-Ctl policy set "exploitProtectionApps=winword.exe,excel.exe,powerpnt.exe,outlook.exe,bst-ep-test.exe" | Out-Null
+    Check "exploit protection: policy change applied" `
+        (Wait-Until { $null -ne (Get-ItemProperty "$ifeo\bst-ep-test.exe" -Name MitigationOptions -ErrorAction SilentlyContinue) } 10)
+    Check "exploit protection: removed applications reverted" `
+        ($null -eq (Get-ItemProperty "$ifeo\wordpad.exe" -Name MitigationOptions -ErrorAction SilentlyContinue))
+    $epExe = Join-Path $WorkDir "bst-ep-test.exe"
+    Copy-Item "$env:SystemRoot\System32\ping.exe" $epExe
+    $ep = Start-Process $epExe -ArgumentList "-n 6 127.0.0.1" -WindowStyle Hidden -PassThru
+    Start-Sleep -Milliseconds 500
+    [uint32]$flags = 0
+    $ok = [BstSmoke.Proc]::GetProcessMitigationPolicy($ep.Handle, 10, [ref]$flags, [IntPtr]4)   # ProcessImageLoadPolicy
+    Check "exploit protection: remote and low-label image loads blocked in the process" ($ok -and ($flags -band 3) -eq 3) "flags 0x$('{0:x}' -f $flags)"
+    $ep.WaitForExit(15000) | Out-Null
+    Invoke-Ctl mitigations status | Out-Null
+
     # ------------------------------------------------------------------ tamper protection
     Invoke-Ctl tamper off --passphrase wrong-passphrase | Out-Null
     Check "tamper protection needs the passphrase" ($script:lastExit -ne 0)
@@ -289,6 +446,12 @@ public static extern bool FreeLibrary(IntPtr module);
     & sc.exe query BastionDrv *> $null
     Check "driver service removed" ($LASTEXITCODE -eq 1060) "sc query exit $LASTEXITCODE"
     Check "program files removed" (-not (Test-Path (Join-Path $InstallDir "BastionAgent.exe")))
+    $ifeoRoot = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options"
+    Check "exploit protection settings reverted" `
+        ($null -eq (Get-ItemProperty "$ifeoRoot\bst-ep-test.exe" -Name MitigationOptions -ErrorAction SilentlyContinue) -and
+         $null -eq (Get-ItemProperty "$ifeoRoot\winword.exe" -Name MitigationOptions -ErrorAction SilentlyContinue))
+    Check "AMSI provider unregistered" `
+        (-not (Test-Path "HKLM:\SOFTWARE\Microsoft\AMSI\Providers\{5B3E2A9C-7D41-4F2E-9C3A-6E8B1D0F4A27}"))
     Write-Host "Tamper alerts after uninstall:"
     $tamperAfter = @(Get-TamperAlerts).Count
     Check "a legitimate uninstall raises no tamper alerts" ($tamperAfter -eq $tamperBefore) "$($tamperAfter - $tamperBefore) new"
