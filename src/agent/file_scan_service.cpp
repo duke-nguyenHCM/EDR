@@ -168,7 +168,12 @@ uint32_t FileScanService::Scan(const RawEvent& request, int timeoutSec) {
         LOGD("on-access: could not scan %s: %s", text::Narrow(path).c_str(), error.c_str());
         return BST_VERDICT_ALLOW;  // fail open
     }
-    if (matches.empty()) return BST_VERDICT_ALLOW;
+    if (matches.empty()) {
+        // Archives open at once; their members are scanned in the background.
+        if (agent_.CurrentPolicy()->archiveScanning && ArchiveScanner::LooksLikeArchiveFile(path))
+            agent_.scanner().QueueFile(path, request.pid, "on-access");
+        return BST_VERDICT_ALLOW;
+    }
 
     ++blocked_;
     LOGW("on-access: blocked %s (%s)", text::Narrow(path).c_str(), matches.front().rule.c_str());

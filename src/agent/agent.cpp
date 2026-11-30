@@ -1035,7 +1035,7 @@ void Agent::AppendAlertLog(const ThreatRecord& t) {
 }
 
 void Agent::HandleMaliciousFile(const std::wstring& path, const std::vector<YaraMatch>& matches, uint32_t pid,
-                                const std::string& source, bool executionBlocked) {
+                                const std::string& source, bool executionBlocked, const std::string& archiveMember) {
     if (matches.empty() || IsExcluded(path)) return;
     const int64_t now = win::NowUnixMs();
     {
@@ -1100,6 +1100,11 @@ void Agent::HandleMaliciousFile(const std::wstring& path, const std::vector<Yara
     json details = {{"source", source},       {"matches", m},       {"killedPids", killed},
                     {"md5", hashes.md5},      {"sha1", hashes.sha1}, {"executionBlocked", executionBlocked}};
     if (!deleteError.empty()) details["deleteError"] = deleteError;
+    if (!archiveMember.empty()) {
+        details["archiveMember"] = archiveMember;
+        t.description = (t.description.empty() ? std::string("Malicious file") : t.description) + " inside archive member " +
+                        archiveMember;
+    }
     t.details = details.dump(-1, ' ', false, json::error_handler_t::replace);
     RaiseThreat(t);
 }

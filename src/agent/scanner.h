@@ -18,6 +18,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "archive_scanner.h"
 #include "storage.h"
 #include "yara_engine.h"
 
@@ -52,6 +53,9 @@ public:
     void QueueDetection(const std::wstring& path, std::vector<YaraMatch> matches, uint32_t pid,
                         const std::string& source, bool executionBlocked);
     void ResetCache();
+    // Scans inside an archive (if `path` is one and archive scanning is on).
+    // Returns true and fills matches/member when something was detected.
+    bool ScanArchive(const std::wstring& path, std::vector<YaraMatch>& matches, std::string& member);
 
 private:
     struct WorkItem {
@@ -67,6 +71,7 @@ private:
     void ExecWorker();
 
     static bool CacheKey(const std::wstring& path, uint64_t& key, uint64_t* size);
+    bool ArchiveChecked(const std::wstring& path);
 
     Agent& agent_;
 
@@ -91,6 +96,8 @@ private:
     uint64_t cacheGeneration_ = 0;
     std::unordered_set<uint64_t> clean_;
     std::unordered_map<uint64_t, std::vector<YaraMatch>> malicious_;
+    uint64_t archiveGeneration_ = 0;
+    std::unordered_set<uint64_t> archiveClean_;
 
     // background queue: large images, modified files, on-access remediation
     std::thread execThread_;

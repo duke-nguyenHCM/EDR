@@ -117,6 +117,22 @@ ScanManager::ImageVerdict ScanManager::CheckImage(const std::wstring& path, bool
     return ImageVerdict::Malicious;
 }
 
+// Archives found clean are remembered by (path, size, mtime, rules) so a
+// repeatedly opened archive is not extracted every time.
+bool ScanManager::ArchiveChecked(const std::wstring& path) {
+    uint64_t key = 0;
+    if (!CacheKey(path, key, nullptr)) return false;
+    std::lock_guard<std::mutex> lock(cacheMu_);
+    if (archiveGeneration_ != agent_.yara().Generation()) {
+        archiveClean_.clear();
+        archiveGeneration_ = agent_.yara().Generation();
+    }
+    if (archiveClean_.count(key)) return true;
+    if (archiveClean_.size() > 100000) archiveClean_.clear();
+    archiveClean_.insert(key);  // optimistic: a detection deletes the file anyway
+    return false;
+}
+
 void ScanManager::QueueFile(const std::wstring& path, uint32_t pid, const std::string& source) {
     if (path.empty() || agent_.IsExcluded(path)) return;
     std::lock_guard<std::mutex> lock(execMu_);
@@ -184,12 +200,16 @@ void ScanManager::ExecWorker() {
                                 : static_cast<uint64_t>(agent_.CurrentPolicy()->maxScanFileMB) << 20;
         std::vector<YaraMatch> matches;
         auto verdict = CheckImage(item.path, true, maxBytes, &matches);
+        std::string member;
+        if (verdict == ImageVerdict::Clean && item.source != "on-execute" && !ArchiveChecked(item.path) &&
+            ScanArchive(item.path, matches, member))
+            verdict = ImageVerdict::Malicious;
         {
             std::lock_guard<std::mutex> lock(execMu_);
             execPending_.erase(text::Lower(item.path));
         }
         if (verdict == ImageVerdict::Malicious)
-            agent_.HandleMaliciousFile(item.path, matches, item.pid, item.source, false);
+            agent_.HandleMaliciousFile(item.path, matches, item.pid, item.source, false, member);
     }
 }
 
@@ -397,6 +417,12 @@ void ScanManager::ScanOne(const std::wstring& path) {
     }
     ++files_;
     bytes_ += size;
+    std::string member;
+    if (matches.empty() && ScanArchive(path, matches, member)) {
+        ++detections_;
+        agent_.HandleMaliciousFile(path, matches, 0, "scan", false, member);
+        return;
+    }
     if (matches.empty()) {
         if (keyed) {
             std::lock_guard<std::mutex> lock(cacheMu_);
@@ -406,6 +432,19 @@ void ScanManager::ScanOne(const std::wstring& path) {
     }
     ++detections_;
     agent_.HandleMaliciousFile(path, matches, 0, "scan", false);
+}
+
+bool ScanManager::ScanArchive(const std::wstring& path, std::vector<YaraMatch>& matches, std::string& member) {
+    if (!agent_.CurrentPolicy()->archiveScanning || !ArchiveScanner::LooksLikeArchiveFile(path)) return false;
+    ArchiveLimits limits;
+    limits.maxEntryBytes = static_cast<uint64_t>(agent_.CurrentPolicy()->maxScanFileMB) << 20;
+    ArchiveScanner scanner(agent_.yara());
+    ArchiveScanResult r = scanner.ScanFile(path, kScanTimeoutSec, limits);
+    if (r.bombSuspected) LOGW("archive %s: %s", text::Narrow(path).c_str(), r.error.c_str());
+    if (r.matches.empty()) return false;
+    matches = std::move(r.matches);
+    member = r.detectedEntry;
+    return true;
 }
 
 void ScanManager::PublishProgress(bool final) {

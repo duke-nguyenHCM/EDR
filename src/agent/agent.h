@@ -72,8 +72,9 @@ public:
     // Raises a threat (rate limited per rule), stores and publishes it.
     void RaiseThreat(ThreatRecord& threat);
     // EPP response: kill processes using the file, delete it, raise a threat.
+    // archiveMember: the member of an archive that matched ("a.zip>dir/x.exe").
     void HandleMaliciousFile(const std::wstring& path, const std::vector<YaraMatch>& matches, uint32_t pid,
-                             const std::string& source, bool executionBlocked);
+                             const std::string& source, bool executionBlocked, const std::string& archiveMember = "");
 
 private:
     // ---- sensors
