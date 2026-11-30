@@ -8,12 +8,13 @@ Bastion has four executables and one kernel driver:
 | `BastionAgent.exe` | `LocalSystem` service, auto-start | C++17 | Detection (Sigma, YARA), response, storage, control API |
 | `BastionConsole.exe` | elevated administrator | C++17, Direct2D | Management console |
 | `bastionctl.exe` | elevated administrator / MSI custom actions | C++17 | CLI and installer helper |
+| `BastionAmsi.dll` | loaded into processes that use AMSI | C++17, Win32 only | AMSI provider: forwards script content to the agent |
 
 All user-mode binaries link the CRT and third-party libraries statically (vcpkg triplet `x64-windows-static`). They have no runtime dependencies beyond Windows itself.
 
 ## Kernel driver
 
-`BastionDrv.sys` is a WDM file system minifilter. It sits at altitude **328919**, load order group *FSFilter Anti-Virus*, and is started at boot (`SERVICE_SYSTEM_START`). It talks to the agent over the filter communication port `\BastionPort`. The shared structures are in [`src/common/bastion_protocol.h`](../src/common/bastion_protocol.h), protocol version 4.
+`BastionDrv.sys` is a WDM file system minifilter. It sits at altitude **328919**, load order group *FSFilter Anti-Virus*, and is started at boot (`SERVICE_SYSTEM_START`). It talks to the agent over the filter communication port `\BastionPort`. The shared structures are in [`src/common/bastion_protocol.h`](../src/common/bastion_protocol.h), protocol version 6.
 
 ### Process telemetry
 
@@ -96,6 +97,18 @@ The minifilter also drives on-access and on-write scanning (`src/driver/scan.c`)
 * **Fail open.** Opens are allowed when the agent is not connected, on timeout (`onAccessTimeoutMs`, default 2 s), when 128 scans are already in flight, and for 30 s after 3 consecutive timeouts. Files larger than `onAccessMaxMB` (default 16 MB) open at once and are scanned asynchronously.
 * **Exempt.** Kernel-mode callers, the agent, paging files, directories, alternate data streams and the product's own folders are never scanned.
 
+### Kernel telemetry
+
+Besides process creation, the driver reports these events through the same queue. Each kind can be switched off by policy (`BST_CMD_SET_TELEMETRY`), and telemetry may use at most three quarters of the queue so that process events and verdicts always have room.
+
+| Event | Source | Notes |
+|-------|--------|-------|
+| File create, overwrite, rename, delete | Minifilter post-create and `IRP_MJ_SET_INFORMATION` | User-mode requestors only; product files and the agent's own I/O excluded |
+| Registry key create, value set and delete, key rename | `CmRegisterCallbackEx` | Only persistence and defense-evasion locations (Run keys, services, IFEO and SilentProcessExit, Winlogon, AppInit, LSA, Defender and policy keys, COM and shell-open hijack paths, Office security settings); the first 512 bytes of value data are included |
+| Image and driver load | `PsSetLoadImageNotifyRoutine` | DLL loads are evaluated by rules and stored only when one matches |
+| Remote thread | `PsSetCreateThreadNotifyRoutine` | A thread created by one process inside another. The initial thread of a new process, created by its parent, is not reported |
+| Process access | `ObRegisterCallbacks` | Handles opened to LSASS (and other watched PIDs set by the agent) with memory read/write, thread creation or handle duplication rights; repeats within 5 seconds are suppressed |
+
 ## Agent service
 
 ```
@@ -141,6 +154,10 @@ A typical process event is evaluated against all built-in rules in microseconds 
 | YARA match when a file is opened or loaded (on-access) | The open or DLL load **fails**, then the file is **deleted** | Same |
 | YARA match after a file is written (on-write) | Kill processes running the file, **delete** the file | Same |
 | YARA match during a scan | Kill processes running the file, **delete** the file | Same |
+| Sigma rule on telemetry (file, registry, network, thread, access) with level ≥ `responseLevel` | **Kill** the acting process | Alert |
+| Correlation rule with level ≥ `responseLevel` | **Block or kill** the process whose event completed the correlation | Alert |
+| YARA match in process memory | **Kill** the process (alert for `response = "alert"` rules) | Same |
+| YARA match in AMSI content | The script is **blocked** | Alert |
 
 YARA detections are always remediated: the EPP deletes detected files, as specified. Paths in the policy's `exclusions` are never scanned or remediated.
 
@@ -164,9 +181,58 @@ Performance measures:
 * Files larger than `maxScanFileMB` (default 64 MB) are skipped. So are reparse points, OneDrive and other cloud placeholders (which would otherwise trigger downloads), `WinSxS`, `System Volume Information`, policy exclusions and the product's own folders.
 * A **clean cache** keyed by FNV-1a(path | size | mtime) skips files that are unchanged since the last scan with the same rule generation. Reloading rules invalidates it. The cache holds at most 500,000 entries.
 
+### Telemetry and behavioural detection
+
+Kernel telemetry and two ETW providers, *Microsoft-Windows-Kernel-Network* (TCP connect and accept) and *Microsoft-Windows-DNS-Client* (event 3008), are turned into Sysmon-shaped events (`TelemetryEvent`). Each event:
+
+* is evaluated against the Sigma rules of its logsource category (`file_event`, `registry_set`, `network_connection`, `dns_query`, `create_remote_thread`, `process_access` and so on); see [RULES.md](RULES.md#log-sources-and-fields);
+* feeds the **correlator**, which keeps per-rule, per-group state for Sigma correlation rules (`event_count`, `value_count`, `temporal`, `temporal_ordered`), so a sequence such as "three discovery commands by one user within five minutes" or "a burst of file renames by one process" becomes one detection;
+* is stored in the `telemetry` table, except DLL loads without a match. Network and DNS events are deduplicated per process and destination for a short window, and DNS answers are remembered so later connections carry `DestinationHostname`.
+
+In Protect mode, a telemetry rule at or above the response level terminates the acting process (the source of a remote thread or process access, the writer of a file or key). These events are reported after the fact, so there is nothing to block.
+
+### Memory scanning
+
+The `MemoryScanner` reads other processes with `VirtualQueryEx` and `ReadProcessMemory` and runs YARA on each region:
+
+* **Normal scans** cover executable private and mapped regions. **Deep scans** also cover writable private memory, which is where unpacked payloads and decrypted strings live.
+* Rules with `meta: scope = "memory"` (`rules/yara/memory.yar`) run only here: reflectively loaded PE images, Metasploit stagers, Mimikatz in memory. Regions are scanned in their first 64 MB, and at most 512 MB per process.
+* **Triggers.**
+  * A remote thread into a process: that process is scanned deeply.
+  * A newly started program that looks packed (a code section with entropy above 7.2, or packer section names such as `UPX0`, `.aspack` or `.MPRESS1`): it is scanned 3 and 15 seconds after it starts, once it has unpacked itself. This is the product's dynamic unpacking: the program does the unpacking and the scanner reads the result, instead of emulating it.
+  * Quick and full scans, and `bastionctl scan memory [pid]`.
+* A match terminates the process (unless every matching rule has `response = "alert"`) and records a threat with engine `memory`.
+
+### Archive scanning
+
+[libarchive](https://libarchive.org) opens zip, 7z, rar, tar, gzip, bzip2, xz, zstd, cab and iso files, and the zip containers of Office documents. Members are extracted into memory and scanned with the same rules as files; nested archives are opened up to 3 levels deep.
+
+Limits stop archive bombs: 10,000 members, 64 MB per member, 512 MB extracted in total and a compression ratio of 250. Encrypted members cannot be read and are reported as skipped. On-demand and scheduled scans open archives directly. Archives written to disk are queued for a background archive scan after the on-write scan, so real-time scanning never waits on extraction. A detection deletes the whole archive and names the member in the threat (`archive.zip > docs/readme.com`).
+
+### Script inspection (AMSI)
+
+`BastionAmsi.dll` is registered as an AMSI provider (`HKLM\SOFTWARE\Microsoft\AMSI\Providers`). PowerShell, Windows Script Host, Office VBA, Excel 4.0 macros and .NET in-memory assembly loads call it with the content they are about to run, after the engine has undone the obfuscation it can see, for example a script decoded from base64 or built by string concatenation.
+
+* The DLL holds no logic. It sends the content (up to 1 MB) with the application and content names to the agent over `\\.\pipe\BastionAgent.Amsi` and waits up to 3 seconds for a verdict; any failure means *not detected*, so a stopped agent never breaks scripts.
+* The pipe must accept every process that runs scripts, including low-integrity and app-container ones, so requests are untrusted. The agent validates sizes, identifies the caller with `GetNamedPipeClientProcessId`, and serves requests on a fixed pool of 8 workers with read timeouts.
+* Content is scanned with all YARA rules except `scope = "memory"` ones. Rules with `scope = "script"` (`rules/yara/scripts.yar`) run only on AMSI content: AMSI bypasses, reflective assembly loading, shellcode runners, offensive frameworks, download cradles.
+* A match returns `AMSI_RESULT_DETECTED`: the engine refuses to run the content and a threat with engine `amsi` and a preview of the script is recorded. Rules with `response = "alert"` and Detect mode report without blocking.
+* The provider's registry keys are protected by the driver.
+
+### Exploit protection
+
+The agent applies Windows process mitigations to applications commonly exploited through malicious documents. By default these are the Office applications, Adobe and Foxit PDF readers, and WordPad (policy `exploitProtectionApps`). It uses the same mechanism as Windows Security's *Exploit protection* program settings, `Image File Execution Options\<image>\MitigationOptions`:
+
+* block image loads from remote shares;
+* block image loads of files written by low-integrity code;
+* terminate on heap corruption;
+* bottom-up ASLR.
+
+Bastion sets only fields that are not configured already, so administrator choices win. It records what it set under `HKLM\SOFTWARE\Bastion\ExploitProtection`; changing the list or turning the feature off restores the previous values exactly, and uninstall runs `bastionctl mitigations reset`. Settings apply to processes started after the change.
+
 ### Storage
 
-`%ProgramData%\Bastion\Data\bastion.db` is SQLite in WAL mode with three tables: `events` (process events), `threats` and `scans`.
+`%ProgramData%\Bastion\Data\bastion.db` is SQLite in WAL mode with four tables: `events` (process events), `telemetry` (file, registry, network, DNS, module, thread and access events), `threats` and `scans`.
 
 * Process events are inserted in batches, by a writer thread, in one transaction per batch.
 * Every 6 hours, events older than `eventRetentionDays` (default 14) are pruned, and the event table is capped. Active threats are kept; resolved threats are pruned after 90 days.
@@ -235,7 +301,10 @@ The console shows the sensor state and the reason. The agent retries the driver 
 * **Kernel-level attackers.** An attacker with kernel code execution can disable any kernel sensor. This covers vulnerable signed drivers (BYOVD) and test-signing on a machine where an attacker controls boot settings. Enabling HVCI and Microsoft's vulnerable driver blocklist mitigates BYOVD and is recommended.
 * **Safe Mode and offline modification.** The agent service does not run in Safe Mode, and an offline boot (WinPE, another OS) bypasses the driver entirely. Someone with physical access can remove the product; use BitLocker and firmware passwords against this.
 * **Passphrase.** With no passphrase set, any elevated administrator can turn off tamper protection through the trusted console or CLI, by design. Set a passphrase for managed deployments.
-* **Telemetry scope.** Only process creation is monitored, as specified. File, registry and network telemetry and memory scanning are not collected. Sigma rules for other log sources load but are marked unsupported.
+* **Telemetry scope.** Registry telemetry covers persistence and defense-evasion locations, not every key. Network telemetry covers TCP (UDP other than DNS is not recorded), and DNS telemetry relies on the DNS Client service, so programs that resolve names themselves (DNS over HTTPS) are not seen. Named pipes, WMI and scheduled-task activity are not collected; Sigma rules for those log sources are marked unsupported.
+* **Memory scanning** is triggered, not continuous: code injected without a remote thread (APC, thread hijacking, module stomping) into a process that is not packed is found by the next quick or full scan.
+* **AMSI** covers 64-bit processes only (the provider is not registered for 32-bit hosts), and only content the scripting engine hands to AMSI. Attackers can bypass AMSI from inside an already running process; the bypass techniques themselves are detected by `scripts.yar` and Sigma rules where they are visible.
+* **Exploit protection** relies on Windows mitigations. Applications that load DLLs from network shares by design, such as some add-ins, need to be removed from `exploitProtectionApps`.
 * **Unavailable fields.** `CurrentDirectory` and `Imphash` are not available, because reading another process's PEB is avoided for performance and stability. Rules that need them never match on those fields.
 * **Real-time scan coverage.** With the default *risky* scope, files with other extensions are scanned only by on-demand and scheduled scans, or when renamed to a risky type and opened. Kernel-mode readers and writers are not scanned; this includes files written by remote clients over SMB, which are caught when opened locally. Scripts passed inline on a command line are covered by Sigma rules, not YARA.
 * **Fail open.** On-access scanning allows an open when the agent cannot answer in time. Malware that keeps the agent busy could get a file opened unscanned; the file is still scanned after it is written and by scheduled scans.
@@ -250,6 +319,9 @@ The console shows the sensor state and the reason. The agent retries the driver 
 | File I/O by other processes | One string search and one extension check in pre-create. No buffer copies. Writes cost one stream-context lookup. |
 | Open of a risky file type | Cached verdict: one stream-context lookup. Unknown file: a round trip to the agent and an in-memory YARA scan of a mapped view (typically 1–10 ms for small files), once per file content. |
 | File written | No wait. One event after the last handle is closed, scanned in the background. |
+| Telemetry event | Kernel: one fixed-size copy into the event queue. Agent: Sigma rules for that category only, then a batched insert. Registry callbacks return immediately for keys outside the watched list. |
+| AMSI scan | One local pipe round trip and an in-memory YARA scan of the script (typically under 1 ms for scripts of a few KB), in the scripting process's thread. |
+| Memory scan | Background priority; only after the triggers above or on request. A normal scan reads only executable regions (a few MB per process). |
 | Idle agent | Threads blocked on I/O and condition variables, plus a 1-second scheduler tick (maintenance expiry, driver reconnect, scheduled scan) and a retention pass every 6 hours. |
 | Idle console | A 1-second tick that refreshes agent status every 3 seconds; repaints only when something changes. |
 | Memory | The process table is bounded by live processes, with exited ones kept 5 minutes for lineage. The YARA clean cache is capped at 500,000 entries. The event queue in the kernel holds 8192 entries, and at most 128 synchronous file scans are in flight. |

@@ -59,19 +59,42 @@ Disabling a YARA rule identifier disables every rule with that identifier, in al
 
 ## Sigma (EDR)
 
-Bastion implements the [Sigma specification](https://github.com/SigmaHQ/sigma-specification) for the **`process_creation`** log source on Windows. Rules from the [SigmaHQ repository](https://github.com/SigmaHQ/sigma/tree/master/rules/windows/process_creation) under `rules/windows/process_creation` load without changes.
+Bastion implements the [Sigma specification](https://github.com/SigmaHQ/sigma-specification) for Windows, including **correlation rules** (Sigma v2). Rules from the [SigmaHQ repository](https://github.com/SigmaHQ/sigma/tree/master/rules/windows) for the log sources below load without changes.
 
 A rule is **supported** when:
 
-* `logsource.category` is `process_creation`, and `logsource.product` is `windows` or absent;
-* every field it uses is in the table below;
-* it uses no aggregation, `timeframe` or correlation.
+* `logsource.category` is one of the [log sources](#log-sources-and-fields) below, and `logsource.product` is `windows` or absent;
+* every field it uses exists for that log source;
+* it uses no legacy aggregation (`| count()`) or `timeframe`; use a correlation rule instead.
 
 Anything else is listed as *unsupported* in the console, with the reason, and never evaluated.
 
-### Fields
+### Log sources and fields
 
-Field names follow Sysmon Event ID 1 and are case-sensitive, as in Sigma.
+Field names follow Sysmon and are case-sensitive, as in Sigma.
+
+| Category | Sysmon equivalent | Fields |
+|----------|-------------------|--------|
+| `process_creation` | Event 1 | See the table below |
+| `file_event` | Event 11 | `Image`, `ProcessId`, `User`, `TargetFilename` |
+| `file_rename` | — | `Image`, `ProcessId`, `User`, `TargetFilename`, `SourceFilename` |
+| `file_delete` | Event 23 | `Image`, `ProcessId`, `User`, `TargetFilename` |
+| `registry_add`, `registry_set`, `registry_delete` (or `registry_event` for all three) | Events 12–14 | `Image`, `ProcessId`, `User`, `EventType`, `TargetObject`, `Details` |
+| `network_connection` | Event 3 | `Image`, `ProcessId`, `User`, `Protocol`, `Initiated`, `SourceIp`, `SourcePort`, `SourceHostname`, `DestinationIp`, `DestinationPort`, `DestinationHostname`, `DestinationIsIpv6` |
+| `dns_query` | Event 22 | `Image`, `ProcessId`, `User`, `QueryName`, `QueryStatus`, `QueryResults` |
+| `image_load` | Event 7 | `Image`, `ProcessId`, `User`, `ImageLoaded`, plus `Hashes`, `OriginalFileName`, `Product`, `Company`, `Description`, `FileVersion` of the loaded file |
+| `driver_load` | Event 6 | `ImageLoaded`, `Hashes`, `md5`, `sha1`, `sha256`, `Signed`, `Signature`, `SignatureStatus` |
+| `create_remote_thread` | Event 8 | `SourceImage`, `TargetImage`, `SourceProcessId`, `TargetProcessId`, `SourceUser`, `TargetUser`, `StartAddress`, `StartModule`, `StartFunction` |
+| `process_access` | Event 10 | `SourceImage`, `TargetImage`, `SourceProcessId`, `TargetProcessId`, `SourceUser`, `TargetUser`, `GrantedAccess` (hex, e.g. `0x1010`) |
+
+Notes:
+
+* Registry keys use Sysmon's notation: `HKLM\...`, `HKU\<SID>\...`, `HKCR\...`. Only persistence and defense-evasion locations are monitored (see [ARCHITECTURE.md](ARCHITECTURE.md#kernel-telemetry)). `Details` holds `DWORD (0x00000001)`, `QWORD (...)`, `Binary Data` or the string value.
+* `process_access` events are collected for handles to LSASS with memory, thread-creation or handle-duplication rights.
+* `image_load` events are evaluated for every DLL load but stored only when a rule matches.
+* `StartFunction`, `SourceHostname` and `Signature` fields are accepted but usually empty.
+
+#### `process_creation` fields
 
 | Field | Example value | Notes |
 |-------|---------------|-------|
@@ -129,6 +152,36 @@ Conditions support:
 * `1 of selection_*`, `any of`, `all of selection_*`
 * `1 of them` and `all of them`, which exclude identifiers that start with `_`, as in the specification
 
+### Correlation rules
+
+Correlation rules combine detections of other rules over time. They live in their own `.yml` files next to the rules they reference; the referenced rules can be in other files.
+
+| Type | Fires when |
+|------|------------|
+| `event_count` | The referenced rules matched at least / at most N times within `timespan`, per `group-by` value |
+| `value_count` | The referenced rules matched with at least N distinct values of `condition.field` within `timespan` |
+| `temporal` | All referenced rules matched within `timespan`, in any order |
+| `temporal_ordered` | All referenced rules matched within `timespan`, in the listed order |
+
+Rules are referenced by `id` or `name`. `group-by` fields (for example `User`, `Image`, `ProcessId`) must exist in every referenced rule's log source. A referenced rule with `generate: false` only feeds correlations and raises no alert of its own.
+
+```yaml
+title: Possible Ransomware - Mass File Renames by One Process
+correlation:
+  type: value_count
+  rules:
+    - user_process_file_rename     # name (or id) of a file_rename rule
+  group-by:
+    - Image
+  timespan: 1m
+  condition:
+    field: TargetFilename          # 50 different files renamed within a minute
+    gte: 50
+level: critical
+```
+
+State is kept in memory and bounded; it is lost when the agent restarts.
+
 ### Levels and response
 
 `level` decides the response:
@@ -136,7 +189,7 @@ Conditions support:
 | Level | Console severity | In Protect mode (default response level `high`) |
 |-------|------------------|---------------------------------------------------|
 | `informational`, `low`, `medium` | Low / Medium | Alert only |
-| `high`, `critical` | High / Critical | Process **blocked** before it runs (or killed if it is already running) |
+| `high`, `critical` | High / Critical | Process **blocked** before it runs (or killed if it is already running). For telemetry rules, the acting process is killed. |
 
 Change the threshold with `bastionctl policy set responseLevel=critical` or on the *Settings → EDR policy* card. With `protectMode=false` every rule only alerts. Rules without a level default to `medium`.
 
@@ -222,14 +275,22 @@ The agent reads these optional `meta` fields:
 | `severity` | `low`, `medium`, `high`, `critical` (default `high`) | Threat severity in the console and SIEM output |
 | `description` | text | Threat description |
 | `mitre` | e.g. `T1486` | ATT&CK technique shown on the threat |
+| `scope` | `memory`, `script` (default: everywhere) | `memory`: only process memory scans. `script`: only content submitted through AMSI. Use these for patterns that would be too loose on files, such as strings that also appear in articles and tools. |
+| `response` | `alert` | Report only: no deletion, termination or blocking |
 
 ### Response
 
-**Every** YARA match is acted on, regardless of severity:
+Unless the rule has `response = "alert"`, every YARA match is acted on, regardless of severity:
 
 1. Processes running the file are killed. On execution, a match blocks the process before it starts. When a file is opened or a DLL loaded (on-access scanning), the open fails.
 2. The file is **deleted**. A locked file is deleted at the next reboot.
 3. A threat is recorded, with all matching rules and the file's MD5, SHA-1 and SHA-256.
+
+The same rules also run on:
+
+* **Archive members**: a match deletes the whole archive and names the member.
+* **Process memory** (rules without `scope` or with `scope = "memory"`): the process is terminated.
+* **AMSI content** (rules without `scope` or with `scope = "script"`): the script is blocked. Script content from PowerShell and Windows Script Host is UTF-16, so add the `wide` modifier to strings.
 
 Deleted files cannot be restored. Rules must therefore be precise:
 
@@ -274,12 +335,14 @@ yara -r my_rules.yar /path/to/clean/software      # must print nothing
 
 | File | Covers |
 |------|--------|
-| `rules/sigma/*.yml` | 39 process-creation rules: credential theft (LSASS dumps, hive export, Mimikatz), defense evasion (AMSI bypass, Defender tampering, log clearing, security tool kills), ransomware precursors (shadow copy deletion, recovery disabling), LOLBins (certutil, bitsadmin, mshta, regsvr32, rundll32, WMIC), persistence (Run keys, scheduled tasks), discovery, Office and web-server child shells, exfiltration tools, and the EDR test rule |
+| `rules/sigma/*.yml` | 59 rules. Process creation: credential theft (LSASS dumps, hive export, Mimikatz), defense evasion (AMSI bypass, Defender tampering, log clearing, security tool kills), ransomware precursors (shadow copy deletion, recovery disabling), LOLBins (certutil, bitsadmin, mshta, regsvr32, rundll32, WMIC), persistence (Run keys, scheduled tasks), discovery, Office and web-server child shells, exfiltration tools, and the EDR test rule. Telemetry: Run keys pointing to user-writable folders, IFEO debuggers, UAC bypass through `ms-settings`, Defender disabled through the registry, LSASS memory access, remote threads into LSASS or from script hosts and Office, unmanaged PowerShell, Office DLLs loaded from user folders, drivers loaded from user-writable paths, LOLBins connecting out, script hosts querying paste sites, Tor domains, executables dropped by Office or into Startup folders, ransomware extensions. Correlations: mass file renaming, discovery command bursts |
 | `rules/yara/eicar.yar` | EICAR test file |
 | `rules/yara/hacktools.yar` | Mimikatz, credential dumpers and similar offensive tools |
 | `rules/yara/c2_frameworks.yar` | Common C2 implants and stagers |
 | `rules/yara/ransomware.yar` | Ransom notes and ransomware traits |
 | `rules/yara/webshells.yar` | PHP and ASPX web shells |
 | `rules/yara/pua.yar` | Potentially unwanted applications |
+| `rules/yara/memory.yar` | `scope = "memory"`: Mimikatz and Metasploit stagers in memory, reflectively loaded PE images, PE images in private memory (alert only) |
+| `rules/yara/scripts.yar` | `scope = "script"`: AMSI bypasses, reflective assembly loading, shellcode runners, offensive PowerShell frameworks, download cradles (alert only), AMSI test content |
 
 The rules are written for this project. They are a baseline, not a replacement for a maintained threat-intelligence feed: add your own rules and SigmaHQ content for your environment.

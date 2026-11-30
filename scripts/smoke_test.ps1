@@ -326,13 +326,21 @@ Stop-Process -Id $target.Id -ErrorAction SilentlyContinue
     Check "telemetry: DNS query recorded" (Find-Telemetry dns_query "www.example.com" 30)
     Check "telemetry: network connection recorded" (Find-Telemetry network_connection ":443" 30)
 
-    # Correlation: three discovery commands by one user within five minutes.
+    # Correlation: three discovery commands by one user within five minutes. The
+    # command that completes the burst is blocked before it runs (Protect mode).
+    $blockedStart = $false
     foreach ($c in @("whoami.exe /all", "cmdkey.exe /list", "net.exe group `"domain admins`" /domain")) {
         $exe, $rest = $c -split " ", 2
-        $p = Start-Process $exe -ArgumentList $rest -WindowStyle Hidden -PassThru
-        if (-not $p.WaitForExit(30000)) { $p | Stop-Process -ErrorAction SilentlyContinue }
+        try {
+            $p = Start-Process $exe -ArgumentList $rest -WindowStyle Hidden -PassThru -ErrorAction Stop
+            if (-not $p.WaitForExit(30000)) { $p | Stop-Process -ErrorAction SilentlyContinue }
+        } catch {
+            Write-Host "  $exe refused to start: $($_.Exception.Message)"
+            $blockedStart = $true
+        }
     }
     Check "correlation: discovery burst detected" (Find-Threat "Burst of Discovery Commands")
+    Check "correlation: the command completing the burst is blocked" $blockedStart
 
     # ------------------------------------------------------------------ memory, archives, AMSI
     Write-Host "==> Memory, archive and script scanning" -ForegroundColor Cyan

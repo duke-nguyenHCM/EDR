@@ -20,11 +20,44 @@ D2D1_COLOR_F VerdictColor(const std::string& v) {
     return theme::kSuccess;
 }
 
+// Telemetry filter groups (prefixes of Sigma logsource categories).
+struct TelemetryGroup {
+    const wchar_t* label;
+    std::vector<std::string> prefixes;
+};
+const std::vector<TelemetryGroup>& TelemetryGroups() {
+    static const std::vector<TelemetryGroup> g = {
+        {L"All", {}},
+        {L"File", {"file_"}},
+        {L"Registry", {"registry_"}},
+        {L"Network", {"network_", "dns_"}},
+        {L"Modules", {"image_load", "driver_load"}},
+        {L"Injection", {"create_remote_thread", "process_access"}},
+    };
+    return g;
+}
+
+std::wstring CategoryLabel(const std::string& c) {
+    static const std::pair<const char*, const wchar_t*> kNames[] = {
+        {"file_event", L"File created"},     {"file_rename", L"File renamed"},
+        {"file_delete", L"File deleted"},    {"registry_add", L"Key created"},
+        {"registry_set", L"Value set"},      {"registry_delete", L"Registry delete"},
+        {"network_connection", L"Connection"}, {"dns_query", L"DNS query"},
+        {"image_load", L"DLL load"},         {"driver_load", L"Driver load"},
+        {"create_remote_thread", L"Remote thread"}, {"process_access", L"Process access"},
+    };
+    for (const auto& [k, v] : kNames)
+        if (c == k) return v;
+    return text::Widen(c);
+}
+
 class ActivityPage : public Page {
 public:
     using Page::Page;
     const wchar_t* Title() const override { return L"Activity"; }
-    const wchar_t* Subtitle() const override { return L"Process creation telemetry from the kernel sensor"; }
+    const wchar_t* Subtitle() const override {
+        return L"Process, file, registry, network and injection telemetry from the sensors";
+    }
 
     void OnShow() override { Load(); }
 
@@ -33,7 +66,7 @@ public:
             searchDirty_ = false;
             Load();
         }
-        if (mode_ == 1 && ++ticks_ % 5 == 0) Load();
+        if (mode_ >= 1 && ++ticks_ % 5 == 0 && !(mode_ == 2 && !live_)) Load();
     }
 
     void OnEvent(const std::string& topic, const json& data) override {
@@ -53,8 +86,8 @@ public:
     void Paint(UI& ui, Rect area) override {
         Rect toolbar = area.TakeTop(40);
         area.TakeTop(14);
-        int m = ui.Segmented(MakeId("act-mode"), Rect{toolbar.x, toolbar.y + 2, 300, 36},
-                             {L"Process events", L"Running processes"}, mode_);
+        int m = ui.Segmented(MakeId("act-mode"), Rect{toolbar.x, toolbar.y + 2, 420, 36},
+                             {L"Process events", L"Running processes", L"Telemetry"}, mode_);
         if (m >= 0 && m != mode_) {
             mode_ = m;
             detail_ = json::object();
@@ -63,14 +96,28 @@ public:
             Load();
         }
         Id sid = MakeId("act-search");
-        if (ui.TextBox(sid, Rect{toolbar.x + 316, toolbar.y + 2, 320, 36}, search_, L"Filter by image, command line, user or PID",
+        if (ui.TextBox(sid, Rect{toolbar.x + 436, toolbar.y + 2, 300, 36}, search_,
+                       mode_ == 2 ? L"Filter by process, file, key, address or name" : L"Filter by image, command line, user or PID",
                        false, icon::kFilter)) {
             searchDirty_ = true;
             searchDelay_ = 1;
         }
         if (ui.TextBoxEnter(sid)) Load();
 
-        if (mode_ == 0) {
+        if (mode_ == 2) {
+            Rect bar = area.TakeTop(36);
+            area.TakeTop(12);
+            std::vector<std::wstring> labels;
+            for (const auto& g : TelemetryGroups()) labels.push_back(g.label);
+            int g = ui.Segmented(MakeId("act-telgroup"), Rect{bar.x, bar.y, std::min(bar.w, 560.0f), 34}, labels, group_);
+            if (g >= 0 && g != group_) {
+                group_ = g;
+                table_.selected = -1;
+                table_.scroll.offset = 0;
+                FilterTelemetry();
+            }
+        }
+        if (mode_ == 0 || mode_ == 2) {
             Rect liveR{toolbar.Right() - 150, toolbar.y + 2, 150, 36};
             if (ui.Button(MakeId("act-live"), liveR, live_ ? L"Live" : L"Paused", live_ ? ButtonStyle::Secondary : ButtonStyle::Primary,
                           live_ ? icon::kPause : icon::kPlay)) {
@@ -93,7 +140,7 @@ public:
             PaintDetail(ui, drawer);
         }
 
-        json& rows = mode_ == 0 ? events_ : processes_;
+        json& rows = mode_ == 0 ? events_ : mode_ == 1 ? processes_ : telemetryShown_;
         int count = static_cast<int>(rows.size());
         int clicked = -1;
         if (mode_ == 0) {
@@ -118,6 +165,30 @@ public:
                         ts.size = 12.0f;
                         ts.mono = true;
                         ui.g.Text(W(e, "commandLine"), c, theme::kTextSecondary, ts);
+                        break;
+                    }
+                }
+            });
+        } else if (mode_ == 2) {
+            static const std::vector<Column> cols = {{L"TIME", 150},  {L"EVENT", 140},   {L"PROCESS", -1.0f},
+                                                     {L"PID", 70},    {L"VERDICT", 104}, {L"TARGET", -2.8f}};
+            clicked = ui.Table(MakeId("act-tel"), table_, tableRect, cols, count, [&](int row, int col, const Rect& c, bool) {
+                const json& t = rows[static_cast<size_t>(row)];
+                switch (col) {
+                    case 0: ui.g.Text(FormatTime(I(t, "ts")), c, theme::kTextSecondary, 12.5f); break;
+                    case 1: ui.g.Text(CategoryLabel(S(t, "category")), c, theme::kText, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD); break;
+                    case 2: ui.g.Text(FileNameOf(W(t, "image")), c, theme::kText, 13.0f); break;
+                    case 3: ui.g.Text(std::to_wstring(I(t, "pid")), c, theme::kTextSecondary, 12.5f); break;
+                    case 4: {
+                        std::string v = S(t, "verdict");
+                        if (!v.empty()) ui.Badge(c.x, c.CenterY(), Capitalize(v), VerdictColor(v));
+                        break;
+                    }
+                    case 5: {
+                        TextStyle ts;
+                        ts.size = 12.0f;
+                        ts.mono = true;
+                        ui.g.Text(W(t, "target"), c, theme::kTextSecondary, ts);
                         break;
                     }
                 }
@@ -155,7 +226,14 @@ public:
 private:
     void Load() {
         std::string search = text::Narrow(search_);
-        if (mode_ == 0) {
+        if (mode_ == 2) {
+            app_.Request("telemetry.list", json{{"limit", 1000}, {"search", search}},
+                         [this](bool ok, const json& data, const std::string&) {
+                             if (!ok || mode_ != 2) return;
+                             telemetry_ = data.value("items", json::array());
+                             FilterTelemetry();
+                         });
+        } else if (mode_ == 0) {
             app_.Request("events.list", json{{"limit", 1000}, {"search", search}}, [this](bool ok, const json& data, const std::string&) {
                 if (ok && mode_ == 0) {
                     events_ = data.value("items", json::array());
@@ -182,8 +260,28 @@ private:
         }
     }
 
+    void FilterTelemetry() {
+        const auto& prefixes = TelemetryGroups()[static_cast<size_t>(group_)].prefixes;
+        // Keep the selected row selected across refreshes.
+        int64_t selectedId = table_.selected >= 0 && table_.selected < static_cast<int>(telemetryShown_.size())
+                                 ? I(telemetryShown_[static_cast<size_t>(table_.selected)], "id")
+                                 : -1;
+        telemetryShown_ = json::array();
+        for (const auto& t : telemetry_) {
+            std::string c = S(t, "category");
+            bool keep = prefixes.empty();
+            for (const auto& p : prefixes)
+                if (c.rfind(p, 0) == 0) keep = true;
+            if (keep) telemetryShown_.push_back(t);
+        }
+        table_.selected = -1;
+        for (size_t i = 0; i < telemetryShown_.size(); ++i)
+            if (I(telemetryShown_[i], "id") == selectedId) table_.selected = static_cast<int>(i);
+    }
+
     void Select(const json& row) {
         detail_ = row;
+        if (mode_ == 2) return;  // telemetry rows carry their own details
         detailExtra_ = json::object();
         drawerScroll_.offset = 0;
         int64_t pid = I(row, "pid");
@@ -211,7 +309,47 @@ private:
                      });
     }
 
+    void PaintTelemetryDetail(UI& ui, Rect r) {
+        ui.Card(r);
+        const json& d = detail_;
+        Rect head = r.TakeTop(60);
+        ui.g.Text(CategoryLabel(S(d, "category")), Rect{head.x + 20, head.y + 14, head.w - 80, 30}, theme::kText, 17.0f,
+                  DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        if (ui.IconButton(MakeId("act-close"), Rect{head.Right() - 44, head.y + 14, 32, 32}, icon::kCancel)) {
+            detail_ = json::object();
+            return;
+        }
+        ui.BeginScroll(MakeId("act-drawer"), drawerScroll_, r);
+        float x = r.x + 20, w = r.w - 44;
+        float y = r.y - drawerScroll_.offset + 4;
+        std::string verdict = S(d, "verdict");
+        if (!verdict.empty()) {
+            ui.Badge(x, y + 11, Capitalize(verdict), VerdictColor(verdict));
+            y += 36;
+        }
+        y += SectionTitle(ui, x, y, w, L"EVENT");
+        y += DetailField(ui, x, y, w, L"Time", FormatTime(I(d, "ts")));
+        y += DetailField(ui, x, y, w, L"Process", W(d, "image"), true);
+        y += DetailField(ui, x, y, w, L"Process ID", std::to_wstring(I(d, "pid")));
+        if (!W(d, "user").empty()) y += DetailField(ui, x, y, w, L"User", W(d, "user"));
+        y += DetailField(ui, x, y, w, L"Target", W(d, "target"), true);
+        json fields = d.value("fields", json::object());
+        if (fields.is_object() && !fields.empty()) {
+            y += 6;
+            y += SectionTitle(ui, x, y, w, L"SIGMA FIELDS");
+            for (auto it = fields.begin(); it != fields.end(); ++it) {
+                std::wstring value = it->is_string() ? text::Widen(it->get<std::string>()) : text::Widen(it->dump());
+                if (!value.empty()) y += DetailField(ui, x, y, w, text::Widen(it.key()), value, true);
+            }
+        }
+        ui.EndScroll(drawerScroll_, y + drawerScroll_.offset - r.y + 12);
+    }
+
     void PaintDetail(UI& ui, Rect r) {
+        if (mode_ == 2) {
+            PaintTelemetryDetail(ui, r);
+            return;
+        }
         ui.Card(r);
         const json& d = detail_;
         bool running = !detailExtra_.empty() && !detailExtra_.value("exited", false);
@@ -275,6 +413,9 @@ private:
     bool live_ = true;
     json events_ = json::array();
     json processes_ = json::array();
+    json telemetry_ = json::array();
+    json telemetryShown_ = json::array();
+    int group_ = 0;
     json detail_ = json::object();
     json detailExtra_ = json::object();
     std::wstring search_;

@@ -5,7 +5,13 @@
 Bastion is a compact, business-class **EDR + EPP** agent for **Windows 10 and Windows 11 (x64)**, written in C/C++.
 
 * **EDR**: a kernel sensor reports every new process. The agent evaluates **Sigma** rules against the process and its lineage, and in *Protect* mode **blocks** the process before it runs or **kills** it. Operators can kill any process or process tree from the console or CLI.
+  * **Telemetry** beyond processes: file create/rename/delete, registry persistence locations, network connections and DNS queries, DLL and driver loads, remote threads (injection) and LSASS access, all evaluated with Sigma rules for the matching Sysmon log sources.
+  * **Behavioural correlation**: Sigma correlation rules (`event_count`, `value_count`, `temporal`) turn sequences, such as mass file renames or a burst of discovery commands, into one detection.
 * **EPP**: **YARA** scanning of files: real-time (files are scanned when opened, when a DLL is loaded and after they are written, with a per-file verdict cache so unchanged files are never rescanned), on-execute, on-demand (quick/full/custom) and scheduled. Detected files are **deleted**.
+  * **Archive scanning** (zip, 7z, rar, tar, gz, cab, iso, Office files) with archive-bomb limits.
+  * **Memory scanning** of injected and packed processes, after they unpack themselves, for code that never touches the disk.
+  * **Script inspection (AMSI)**: PowerShell, Windows Script Host, Office macros and .NET hand their content to Bastion before running it, and malicious scripts are blocked.
+  * **Exploit protection**: Windows mitigations for Office, PDF readers and WordPad (no DLLs from network shares or low-integrity code, heap protection, ASLR).
 * **Self-protection**: a minifilter driver protects the agent process, its files and its registry keys, and refuses to unload. Malware running as administrator cannot simply kill or disable the product.
 * **Management console**: a native Windows UI (Direct2D/DirectWrite, dark theme) with dashboard, threats, activity, scans, rules and settings, plus a scriptable CLI (`bastionctl`).
 * **MSI** installer (WiX v5) that installs the driver, service, console, CLI and rules, and supports silent deployment.
@@ -16,19 +22,24 @@ Bastion is a compact, business-class **EDR + EPP** agent for **Windows 10 and Wi
 │ bastionctl.exe ─────┤ named pipe (JSON, admin-only, verified)   │
 │                     ▼                                           │
 │ BastionAgent.exe (LocalSystem service)                          │
-│  ├─ Sigma engine (process_creation) ─► verdict / kill / alert   │
-│  ├─ YARA engine ─► on-execute, on-demand, scheduled scans       │
+│  ├─ Sigma engine + correlator ─► verdict / kill / alert         │
+│  │    (process, file, registry, network, DNS, image, thread)    │
+│  ├─ YARA engine ─► files, archives, process memory, AMSI        │
+│  ├─ ETW: TCP connections, DNS queries                           │
+│  ├─ AMSI pipe ◄── BastionAmsi.dll (PowerShell, WSH, Office)     │
+│  ├─ exploit protection (IFEO mitigations)                       │
 │  ├─ process table, enrichment (paths, users, hashes, PE info)   │
-│  ├─ SQLite store (events, threats, scans) + alerts.jsonl (SIEM) │
+│  ├─ SQLite (events, telemetry, threats, scans) + alerts.jsonl   │
 │  └─ ETW fallback sensor (degraded mode, no driver)              │
 └───────────────────────────────▲─────────────────────────────────┘
                filter port: events ↑   ↓ commands / verdicts
 ┌───────────────────────────────┴──── kernel ─────────────────────┐
 │ BastionDrv.sys (file system minifilter, altitude 328919)        │
 │  ├─ PsSetCreateProcessNotifyRoutineEx → events + pre-exec block │
+│  ├─ image load / thread / object callbacks → telemetry          │
 │  ├─ ObRegisterCallbacks → strip terminate/inject rights         │
-│  ├─ IRP_MJ_CREATE / SET_INFORMATION → protect product files     │
-│  ├─ CmRegisterCallbackEx → protect service/config keys          │
+│  ├─ IRP_MJ_CREATE / WRITE / SET_INFO → protect, scan, telemetry │
+│  ├─ CmRegisterCallbackEx → protect keys, registry telemetry     │
 │  └─ kernel-mode process termination                             │
 └─────────────────────────────────────────────────────────────────┘
 ```
@@ -98,7 +109,8 @@ See [docs/INSTALL.md](docs/INSTALL.md) for details, upgrade behaviour and troubl
 bastionctl status                   bastionctl threats --status active
 bastionctl scan quick --wait        bastionctl scan C:\Users\Public --wait
 bastionctl kill 4242 --tree         bastionctl rules import my_rules.yar
-bastionctl policy set protectMode=false responseLevel="critical"
+bastionctl telemetry --category dns_query   bastionctl scan memory 4242
+bastionctl mitigations status       bastionctl policy set protectMode=false responseLevel="critical"
 bastionctl test edr                 bastionctl test epp
 ```
 

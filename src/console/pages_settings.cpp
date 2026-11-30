@@ -31,16 +31,67 @@ public:
         float ly = top;
         ly += EdrCard(ui, Rect{lx, ly, colW, 0}, policy) + theme::kGap;
         ly += EppCard(ui, Rect{lx, ly, colW, 0}, policy) + theme::kGap;
+        ly += ToggleListCard(ui, Rect{lx, ly, colW, 0}, policy, icon::kShield, L"Advanced protection",
+                             L"Memory, archive and script inspection, exploit mitigations", kAdvancedRows) + theme::kGap;
         ly += ExclusionsCard(ui, Rect{lx, ly, colW, 0}, policy) + theme::kGap;
 
         float ry = top;
         ry += TamperCard(ui, Rect{rx, ry, colW, 0}, st, policy) + theme::kGap;
+        ry += ToggleListCard(ui, Rect{rx, ry, colW, 0}, policy, icon::kActivity, L"Telemetry",
+                             L"Activity recorded for Sigma rules and investigation", kTelemetryRows) + theme::kGap;
         ry += AgentCard(ui, Rect{rx, ry, colW, 0}, st, policy) + theme::kGap;
 
         ui.EndScroll(scroll_, std::max(ly, ry) - top);
     }
 
 private:
+    struct ToggleRow {
+        const char* key;
+        const wchar_t* label;
+        const wchar_t* desc;
+    };
+    static constexpr ToggleRow kAdvancedRows[] = {
+        {"memoryScanning", L"Memory scanning",
+         L"Scans the memory of processes that were injected into or look packed, after they unpack, for code that "
+         L"never exists on disk."},
+        {"archiveScanning", L"Archive scanning",
+         L"Looks inside zip, 7z, rar, tar, gz, cab and iso files and Office documents, with limits against archive bombs."},
+        {"amsiScanning", L"Script inspection (AMSI)",
+         L"PowerShell, Windows Script Host, Office macros and .NET submit script content before it runs; malicious "
+         L"scripts are blocked even when they never touch the disk."},
+        {"exploitProtection", L"Exploit protection",
+         L"Applies Windows mitigations (no DLLs from network shares or low-integrity code, heap protection, ASLR) "
+         L"to Office, PDF readers and WordPad."},
+    };
+    static constexpr ToggleRow kTelemetryRows[] = {
+        {"telemetryFile", L"File activity", L"Files created, overwritten, renamed and deleted."},
+        {"telemetryRegistry", L"Registry", L"Changes to persistence and defense-evasion locations."},
+        {"telemetryNetwork", L"Network connections", L"Outbound and inbound TCP connections, with host names."},
+        {"telemetryDns", L"DNS queries", L"Names looked up by each process."},
+        {"telemetryImageLoad", L"DLL loads", L"Evaluated against rules; stored only when a rule matches."},
+        {"telemetryDriverLoad", L"Driver loads", L"Kernel drivers loaded on the machine."},
+        {"telemetryThreads", L"Thread injection", L"Threads created by one process inside another."},
+        {"telemetryProcessAccess", L"Credential access", L"Handles opened to LSASS with memory access."},
+    };
+
+    template <size_t N>
+    float ToggleListCard(UI& ui, Rect r, const json& policy, wchar_t glyph, const std::wstring& title,
+                         const std::wstring& subtitle, const ToggleRow (&rows)[N]) {
+        float x = r.x + 20, w = r.w - 40, descW = w - 60;
+        float h = 76 + 10;
+        for (const auto& row : rows) h += 24 + ui.g.MeasureWrapped(row.desc, descW, 12.0f) + 4 + 10;
+        r.h = h;
+        ui.Card(r);
+        float y = r.y + CardHeader(ui, r, glyph, title, subtitle);
+        for (const auto& row : rows) {
+            float rh = RowLabel(ui, x, y, descW, row.label, row.desc);
+            bool on = policy.value(row.key, true);
+            if (ui.Toggle(MakeId(row.key), x + w - 40, y, on)) Apply(json{{row.key, on}});
+            y += rh;
+        }
+        return h;
+    }
+
     void Apply(const json& patch, const std::wstring& message = L"Policy updated", const std::string& passphrase = "") {
         json args = {{"policy", patch}};
         if (!passphrase.empty()) args["passphrase"] = passphrase;

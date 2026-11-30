@@ -14,21 +14,36 @@
 | Kernel driver `BastionDrv` (file system minifilter, boot start) | `C:\Windows\System32\drivers\BastionDrv.sys` (INF/SYS reference copy in `C:\Program Files\Bastion\Driver`) |
 | Console | `C:\Program Files\Bastion\BastionConsole.exe`, plus the Start menu shortcut *Bastion Endpoint Security* |
 | CLI | `C:\Program Files\Bastion\bastionctl.exe` |
+| AMSI provider | `C:\Program Files\Bastion\BastionAmsi.dll`, registered under `HKLM\SOFTWARE\Microsoft\AMSI\Providers` and `HKLM\SOFTWARE\Classes\CLSID\{5B3E2A9C-7D41-4F2E-9C3A-6E8B1D0F4A27}` |
 | Built-in rules | `C:\Program Files\Bastion\Rules\{sigma,yara}` |
 | Policy, passphrase hash | `C:\ProgramData\Bastion\config.json` |
 | Database | `C:\ProgramData\Bastion\Data\bastion.db` |
 | Custom rules | `C:\ProgramData\Bastion\Rules\{sigma,yara}` |
 | Logs | `C:\ProgramData\Bastion\Logs\agent.log`, `alerts.jsonl` |
 | Registry | `HKLM\SOFTWARE\Bastion`, `HKLM\SYSTEM\CurrentControlSet\Services\{BastionAgent,BastionDrv}` |
+| Exploit protection settings (written by the agent) | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\<app>\MitigationOptions`, tracked in `HKLM\SOFTWARE\Bastion\ExploitProtection` |
 
 The default policy is:
 
 * **Protect mode** on, responding to Sigma rules of level *high* and above.
 * **Prevention verdicts** and **on-execute scanning** on.
+* **Real-time scanning** on access and on write, for risky file types.
+* **Telemetry** on for files, registry, network, DNS, DLL and driver loads, thread injection and LSASS access.
+* **Memory scanning**, **archive scanning**, **AMSI script inspection** and **exploit protection** on.
 * A daily **quick scan** at 12:30.
 * **Tamper protection** on.
 
-Change the policy in the console under *Settings*, or with `bastionctl policy set key=value`.
+Change the policy in the console under *Settings*, or with `bastionctl policy set key=value`. The keys for the protection features are:
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `protectMode`, `responseLevel` | `true`, `high` | Block and kill, or only alert |
+| `onAccessScan`, `onWriteScan`, `onAccessScope` | `true`, `true`, `risky` | Real-time file scanning |
+| `telemetryFile`, `telemetryRegistry`, `telemetryNetwork`, `telemetryDns`, `telemetryImageLoad`, `telemetryDriverLoad`, `telemetryThreads`, `telemetryProcessAccess` | `true` | Telemetry sources |
+| `memoryScanning` | `true` | Automatic memory scans after injection and of packed programs |
+| `archiveScanning` | `true` | Look inside archives and Office documents |
+| `amsiScanning` | `true` | Scan and block scripts submitted through AMSI |
+| `exploitProtection`, `exploitProtectionApps` | `true`, Office/PDF/WordPad | Windows mitigations, and the image names they apply to (`"winword.exe,excel.exe"` or a JSON array) |
 
 ## Installing
 
@@ -157,6 +172,8 @@ Then uninstall from *Apps* within those 15 minutes.
 
 A wrong or missing passphrase makes the uninstall fail with error 1603. The machine stays protected and nothing is removed.
 
+Uninstall also removes the AMSI provider registration and reverts the exploit protection settings the agent applied (`bastionctl mitigations reset`, which can also be run by hand).
+
 `C:\ProgramData\Bastion` is kept after uninstall: database, logs, policy and custom rules. Delete it manually when the machine is decommissioned.
 
 ## Maintenance mode
@@ -195,6 +212,8 @@ Every threat is appended as one JSON line to `C:\ProgramData\Bastion\Logs\alerts
 | Console does not open, or *Access denied* | The console and CLI must run elevated. |
 | Uninstall or upgrade fails with 1603 | Usually a wrong or missing `UNINSTALL_PASSPHRASE`. Search the `/l*v` log for `BstEnterMaintenance`. |
 | A legitimate program is blocked or deleted | Under *Threats*, open the threat to see the rule. Disable the rule under *Rules*, or add a path exclusion under *Settings → Exclusions*. Deleted files cannot be restored, so reinstall the program. |
+| An Office add-in or a document on a network share no longer loads | Exploit protection blocks DLLs from network shares in Office. Remove the application from `exploitProtectionApps`, or turn off `exploitProtection`. `bastionctl mitigations status` shows what is applied. |
+| A PowerShell script fails with *This script contains malicious content* | AMSI script inspection blocked it. Open the threat (engine `amsi`) to see the rule and a preview of the script. Exclude the host program's path or disable the rule. |
 | High CPU during scans | Scans run at background priority. Reduce the scan threads (`bastionctl policy set scanThreads=1`) or schedule full scans outside working hours. |
 | Console problems | Errors are logged to `%TEMP%\BastionConsole.log`. |
 
