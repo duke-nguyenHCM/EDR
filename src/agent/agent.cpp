@@ -650,7 +650,11 @@ void Agent::HandleMaliciousFile(const std::wstring& path, const std::vector<Yara
 
     std::vector<uint32_t> killed;
     std::vector<uint32_t> targets = processes_.FindByImage(path);
-    if (pid && std::find(targets.begin(), targets.end(), pid) == targets.end() && !executionBlocked)
+    // For on-execute detections `pid` is the process running the file. For
+    // on-write / on-access it is the process that wrote or opened the file
+    // (a browser, mail client, Explorer...), which must not be killed.
+    if (source == "on-execute" && pid && !executionBlocked &&
+        std::find(targets.begin(), targets.end(), pid) == targets.end())
         targets.push_back(pid);
     for (uint32_t target : targets) {
         if (remediator_.Kill(target, false).ok) killed.push_back(target);
