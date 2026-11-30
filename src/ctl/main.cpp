@@ -176,6 +176,16 @@ int CmdStatus() {
     return 0;
 }
 
+// Threat target: the file, plus the member for detections inside archives.
+std::string ThreatTarget(const json& t) {
+    std::string target = Str(t, "path");
+    if (t.contains("details") && t["details"].is_object()) {
+        std::string member = Str(t["details"], "archiveMember");
+        if (!member.empty()) target += " > " + member;
+    }
+    return target;
+}
+
 int CmdThreats(const Args& a) {
     json out;
     json args = {{"limit", std::stoll(a.Get("limit", "50"))}, {"status", a.Get("status", "all")}, {"search", a.Get("search")}};
@@ -185,7 +195,7 @@ int CmdThreats(const Args& a) {
     for (const auto& t : out["items"]) {
         printf("%-6lld %-19s %-8s %-6s %s %-10s %-12s %s\n", t.value("id", 0LL), TimeStr(t.value("ts", int64_t(0))).c_str(),
                Str(t, "severity").c_str(), Str(t, "engine").c_str(), Fit(Str(t, "ruleName"), 40).c_str(),
-               Str(t, "status").c_str(), Fit(Str(t, "action"), 12).c_str(), Str(t, "path").c_str());
+               Str(t, "status").c_str(), Fit(Str(t, "action"), 12).c_str(), ThreatTarget(t).c_str());
     }
     printf("(%lld total)\n", out.value("total", 0LL));
     return 0;
