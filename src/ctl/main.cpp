@@ -70,7 +70,8 @@ void Usage() {
         "Scanning (EPP)\n"
         "  scan quick|full [--wait]            start an on-demand scan\n"
         "  scan <path> [<path>...] [--wait]    scan files or folders\n"
-        "  scan status | scan cancel | scan history\n\n"
+        "  scan status | scan cancel | scan history\n"
+        "  scan memory [<pid>]                 scan process memory (one process now, or all in the background)\n\n"
         "Rules\n"
         "  rules list                          loaded YARA and Sigma rules\n"
         "  rules import <file>                 add a .yar/.yara or .yml/.yaml rule file\n"
@@ -248,6 +249,20 @@ int CmdScan(const Args& a) {
         return 0;
     }
     if (sub == "cancel") return Call("scan.cancel", json::object(), out) ? 0 : 1;
+    if (sub == "memory") {
+        json args = json::object();
+        if (a.positional.size() > 2) args["pid"] = std::stoll(a.positional[2]);
+        if (!Call("scan.memory", args, out, 120000)) return 1;
+        if (out.contains("queued")) {
+            printf("Memory scan of %lld processes queued; detections appear under threats.\n", out.value("queued", 0LL));
+            return 0;
+        }
+        printf("Scanned %lld regions (%.1f MB) of pid %lld.\n", out.value("regions", 0LL),
+               static_cast<double>(out.value("bytes", 0ULL)) / (1024.0 * 1024.0), out.value("pid", 0LL));
+        for (const auto& m : out["matches"]) printf("  DETECTED %s (%s)\n", Str(m, "rule").c_str(), Str(m, "severity").c_str());
+        if (!Str(out, "action").empty()) printf("Action: %s\n", Str(out, "action").c_str());
+        return out["matches"].empty() ? 0 : 3;
+    }
     if (sub == "history") {
         if (!Call("scan.history", {{"limit", 20}}, out)) return 1;
         printf("%-5s %-8s %-19s %-10s %-9s %-10s %s\n", "ID", "TYPE", "STARTED", "STATUS", "FILES", "DETECTED", "TARGET");

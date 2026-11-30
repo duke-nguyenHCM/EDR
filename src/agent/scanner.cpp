@@ -428,6 +428,9 @@ json ScanManager::Status() const {
 }
 
 void ScanManager::RunScan(ScanRecord rec, std::vector<std::pair<std::wstring, int>> roots) {
+    // Quick and full scans also look at the memory of running processes.
+    if ((rec.type == "quick" || rec.type == "full") && agent_.CurrentPolicy()->memoryScanning)
+        agent_.memory().QueueAll(rec.type + " scan");
     const Policy policy = agent_.config().GetPolicy();
     unsigned threads = policy.scanThreads;
     if (threads == 0) threads = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 4u);

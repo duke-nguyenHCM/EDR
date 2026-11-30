@@ -22,6 +22,7 @@
 #include "etw_monitor.h"
 #include "etw_network.h"
 #include "file_scan_service.h"
+#include "memory_scanner.h"
 #include "ipc_server.h"
 #include "process_table.h"
 #include "raw_event.h"
@@ -58,6 +59,9 @@ public:
     YaraEngine& yara() { return yara_; }
     Remediator& remediator() { return remediator_; }
     ScanManager& scanner() { return *scanner_; }
+    MemoryScanner& memory() { return *memory_; }
+    // Image path of a process (process table, else queried from the system).
+    std::wstring ProcessImagePath(uint32_t pid) { return ProcessImage(pid); }
     std::shared_ptr<const sigma::RuleSet> sigmaRules() const;
     std::shared_ptr<sigma::Correlator> correlator() const;
     std::shared_ptr<const Policy> CurrentPolicy() const;
@@ -137,6 +141,7 @@ private:
     Remediator remediator_;
     std::unique_ptr<ScanManager> scanner_;
     std::unique_ptr<FileScanService> fileScan_;
+    std::unique_ptr<MemoryScanner> memory_;
     std::atomic<uint32_t> scanGeneration_{1};   // driver verdict cache generation
     IpcServer ipc_;
 

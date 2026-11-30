@@ -88,6 +88,8 @@ int ScanCallback(YR_SCAN_CONTEXT* context, int message, void* messageData, void*
         if (id == "description") m.description = meta->string;
         else if (id == "severity") m.severity = text::LowerAscii(meta->string);
         else if (id == "mitre") m.mitre = meta->string;
+        else if (id == "response") m.response = text::LowerAscii(meta->string);
+        else if (id == "scope") m.scope = text::LowerAscii(meta->string);
     }
     ctx->matches->push_back(std::move(m));
     return CALLBACK_CONTINUE;
@@ -205,7 +207,20 @@ int ScanMemoryGuarded(YR_RULES* rules, const uint8_t* data, size_t size, void* c
 
 }  // namespace
 
+// Memory-scope rules are too loose for files on disk.
+static void DropMemoryOnlyMatches(std::vector<YaraMatch>& matches) {
+    matches.erase(std::remove_if(matches.begin(), matches.end(), [](const YaraMatch& m) { return m.scope == "memory"; }),
+                  matches.end());
+}
+
 bool YaraEngine::ScanMemory(const uint8_t* data, size_t size, int timeoutSec, std::vector<YaraMatch>& matches,
+                            std::string* error, bool processMemory) const {
+    bool ok = ScanBuffer(data, size, timeoutSec, matches, error);
+    if (!processMemory) DropMemoryOnlyMatches(matches);
+    return ok;
+}
+
+bool YaraEngine::ScanBuffer(const uint8_t* data, size_t size, int timeoutSec, std::vector<YaraMatch>& matches,
                             std::string* error) const {
     matches.clear();
     auto rules = Current();
@@ -238,6 +253,7 @@ bool YaraEngine::ScanFile(const std::wstring& path, int timeoutSec, std::vector<
     if (GetFileSizeEx(file.Get(), &size) && size.QuadPart == 0) return true;
     ScanContext ctx{&matches};
     int rc = yr_rules_scan_fd(rules.get(), file.Get(), SCAN_FLAGS_REPORT_RULES_MATCHING, ScanCallback, &ctx, timeoutSec);
+    DropMemoryOnlyMatches(matches);
     if (rc != ERROR_SUCCESS) {
         if (error) *error = rc == ERROR_SCAN_TIMEOUT ? "scan timeout" : "yara error " + std::to_string(rc);
         return rc == ERROR_SCAN_TIMEOUT && !matches.empty();

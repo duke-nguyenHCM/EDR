@@ -149,6 +149,7 @@ bool Agent::Start(std::string* error) {
     }
     processes_.Snapshot(paths_, sids_);
     scanner_ = std::make_unique<ScanManager>(*this);
+    memory_ = std::make_unique<MemoryScanner>(*this);
     LoadRules();
 
     pipeline_ = std::thread([this] { PipelineLoop(); });
@@ -188,6 +189,7 @@ void Agent::Stop() {
     pipeCv_.notify_all();
     if (pipeline_.joinable()) pipeline_.join();
     if (scanner_) scanner_->Shutdown();
+    if (memory_) memory_->Shutdown();
     storage_.Close();
     config_.Save();
     LOGI("agent stopped");
@@ -530,6 +532,14 @@ void Agent::Commit(Analysis& a) {
         scanner_->QueueImage(p.image, p.pid);
     }
 
+    // Dynamic unpacking: packed programs and programs from user-writable
+    // folders are re-scanned in memory once they had time to unpack.
+    if (policy->memoryScanning && (verdict == "allowed" || verdict == "alert") && !IsExcluded(p.image) &&
+        memory_->IsUnpackCandidate(p.image)) {
+        memory_->Queue(p.pid, "post-execution", false, 3000);
+        memory_->Queue(p.pid, "post-execution", false, 15000);
+    }
+
     json pj = ProcessJson(p);
     pj["verdict"] = verdict;
     pj["eventId"] = p.eventId;
@@ -863,6 +873,10 @@ void Agent::HandleTelemetry(RawEvent& ev) {
         t.details = details.dump(-1, ' ', false, json::error_handler_t::replace);
         RaiseThreat(t);
     }
+
+    // Code injected into another process: look at the target's memory.
+    if (ev.type == RawEvent::Type::RemoteThread && policy->memoryScanning)
+        memory_->Queue(ev.targetPid, "remote thread from " + text::Narrow(image), false, 1500);
 
     // ---- storage
     if (storeOnlyOnMatch && matches.empty()) return;
@@ -1289,6 +1303,7 @@ json Agent::StatusJson() {
           {"runningProcesses", processes_.Running().size()},
           {"suppressedThreats", suppressedThreats_.load()}}},
         {"scan", scanner_->Status()},
+        {"memory", memory_->Stats()},
         {"telemetry", [&] {
              std::lock_guard<std::mutex> lock(telemetryMu_);
              json t = json::object();
@@ -1414,6 +1429,18 @@ json Agent::HandleRequest(const std::string& cmd, const json& args, bool trusted
     }
 
     // ---- telemetry
+    if (cmd == "scan.memory") {
+        // One process: scanned now (deep), result returned. All: queued.
+        int64_t pid = argInt("pid", 0);
+        if (pid <= 0) return json{{"queued", memory_->QueueAll("user")}};
+        auto result = memory_->ScanProcess(static_cast<uint32_t>(pid), argBool("deep", true), 60);
+        if (!result.scanned) throw IpcError("cannot read process memory: " + result.error);
+        std::string action = memory_->Remediate(static_cast<uint32_t>(pid), result, "user");
+        json m = json::array();
+        for (const auto& x : result.matches) m.push_back({{"rule", x.rule}, {"severity", x.severity}});
+        return json{{"pid", pid}, {"regions", result.regions}, {"bytes", result.bytes},
+                    {"matches", m}, {"action", action}, {"note", result.error}};
+    }
     if (cmd == "telemetry.list") {
         auto items = storage_.ListTelemetry(static_cast<int>(std::clamp<int64_t>(argInt("limit", 200), 1, 2000)),
                                             argInt("beforeId", 0), argStr("category"), argStr("search"));

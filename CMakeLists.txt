@@ -64,6 +64,7 @@ add_executable(BastionAgent
   src/agent/telemetry.cpp
   src/agent/ipc_server.cpp
   src/agent/log.cpp
+  src/agent/memory_scanner.cpp
   src/agent/process_table.cpp
   src/agent/remediation.cpp
   src/agent/scanner.cpp

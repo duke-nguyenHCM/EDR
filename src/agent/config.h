@@ -45,6 +45,7 @@ struct Policy {
     bool telemetryProcessAccess = true;                   // handles opened to LSASS
     bool telemetryNetwork = true;                         // TCP connections
     bool telemetryDns = true;                             // DNS queries
+    bool memoryScanning = true;                           // automatic memory scans (after injection, of packed programs)
 
     // Agent
     bool tamperProtection = true;

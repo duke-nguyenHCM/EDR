@@ -47,6 +47,7 @@ json PolicyToJson(const Policy& p) {
         {"telemetryProcessAccess", p.telemetryProcessAccess},
         {"telemetryNetwork", p.telemetryNetwork},
         {"telemetryDns", p.telemetryDns},
+        {"memoryScanning", p.memoryScanning},
         {"tamperProtection", p.tamperProtection},
         {"eventRetentionDays", p.eventRetentionDays},
         {"disabledSigmaRules", p.disabledSigmaRules},
@@ -101,6 +102,7 @@ void PolicyFromJson(const json& j, Policy& p) {
     getBool("telemetryProcessAccess", p.telemetryProcessAccess);
     getBool("telemetryNetwork", p.telemetryNetwork);
     getBool("telemetryDns", p.telemetryDns);
+    getBool("memoryScanning", p.memoryScanning);
     getBool("tamperProtection", p.tamperProtection);
     getInt("eventRetentionDays", p.eventRetentionDays, 1, 365);
     auto getList = [&](const char* k, std::vector<std::string>& v) {

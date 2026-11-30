@@ -39,6 +39,25 @@ POSITIVES = {
     "meterpreter.dll": (PE + b"metsrv.dll\x00ReflectiveLoader\x00", "Bastion_C2_Meterpreter"),
 }
 
+# Rules with scope = "memory" (memory.yar) only run on process memory; they
+# are tested on memory-like blobs and kept out of the file sweeps below.
+MEMORY_RULES = "memory.yar"
+MEMORY_POSITIVES = {
+    "lsass_dumper.mem": (b"\x00" * 64 + "sekurlsa::logonpasswords".encode("utf-16le") + b"\x00gentilkiwi\x00mimilib\x00",
+                         "Bastion_Memory_Mimikatz"),
+    "stager_x64.mem": (b"\x90" * 16 + bytes.fromhex("FC4883E4F0E8C0000000415141505251564831D265488B5260") + b"\x00" * 32,
+                       "Bastion_Memory_Metasploit_Shellcode"),
+    "stager_x86.mem": (bytes.fromhex("FCE8820000006089E531C0648B5030") + b"\x00" * 32,
+                       "Bastion_Memory_Metasploit_Shellcode"),
+    "reflective.mem": (b"MZ" + b"\x00" * 0x3A + (0x80).to_bytes(4, "little") + b"\x00" * (0x80 - 0x40) + b"PE\x00\x00"
+                       + b"\x00" * 64 + b"ReflectiveLoader\x00",
+                       "Bastion_Memory_Reflective_Loader_PE"),
+}
+MEMORY_NEGATIVES = {
+    "jit_code.mem": bytes.fromhex("554889E54883EC20") * 64,
+    "notes.mem": "We discussed sekurlsa today.".encode("utf-16le"),
+}
+
 NEGATIVES = {
     "eicar_embedded.txt": b"prefix " + EICAR,
     "article.txt": b"Ransomware encrypts files and demands bitcoin. Defenders should keep backups.",
@@ -69,7 +88,25 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
         combined = tmp / "all.yar"
-        combined.write_text("\n".join(p.read_text() for p in sorted(RULES.glob("*.yar"))))
+        combined.write_text("\n".join(p.read_text() for p in sorted(RULES.glob("*.yar")) if p.name != MEMORY_RULES))
+        memory = tmp / "memory.yar"
+        memory.write_text((RULES / MEMORY_RULES).read_text())
+        for d, samples in (("mpos", MEMORY_POSITIVES), ("mneg", MEMORY_NEGATIVES)):
+            (tmp / d).mkdir()
+            for name, data in samples.items():
+                (tmp / d / name).write_bytes(data[0] if d == "mpos" else data)
+        mem_hits = run_yara(memory, tmp / "mpos")
+        for name, (_, rule) in MEMORY_POSITIVES.items():
+            got = mem_hits.get(name, set()) - {"Bastion_Memory_Private_PE_Image"}
+            if got != {rule}:
+                failures += 1
+                print(f"FAIL memory positive {name}: expected {{{rule}}}, got {got}")
+        if "Bastion_Memory_Private_PE_Image" not in mem_hits.get("reflective.mem", set()):
+            failures += 1
+            print("FAIL memory positive reflective.mem: PE heuristic did not match")
+        for name, rules in run_yara(memory, tmp / "mneg").items():
+            failures += 1
+            print(f"FAIL memory negative {name}: unexpected {rules}")
         for d, samples in (("pos", POSITIVES), ("neg", NEGATIVES)):
             (tmp / d).mkdir()
             for name, data in samples.items():
@@ -95,7 +132,7 @@ def main():
             failures += 1
             print(f"FAIL repository file {name} matches {rules}")
 
-    total = len(POSITIVES) + len(NEGATIVES)
+    total = len(POSITIVES) + len(NEGATIVES) + len(MEMORY_POSITIVES) + len(MEMORY_NEGATIVES)
     print(f"yara tests: {total} samples, {failures} failures")
     sys.exit(1 if failures else 0)
 
