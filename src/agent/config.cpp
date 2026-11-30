@@ -39,6 +39,14 @@ json PolicyToJson(const Policy& p) {
         {"scheduledScanMinute", p.scheduledScanMinute},
         {"scheduledScanType", p.scheduledScanType},
         {"exclusions", ex},
+        {"telemetryFile", p.telemetryFile},
+        {"telemetryRegistry", p.telemetryRegistry},
+        {"telemetryImageLoad", p.telemetryImageLoad},
+        {"telemetryDriverLoad", p.telemetryDriverLoad},
+        {"telemetryThreads", p.telemetryThreads},
+        {"telemetryProcessAccess", p.telemetryProcessAccess},
+        {"telemetryNetwork", p.telemetryNetwork},
+        {"telemetryDns", p.telemetryDns},
         {"tamperProtection", p.tamperProtection},
         {"eventRetentionDays", p.eventRetentionDays},
         {"disabledSigmaRules", p.disabledSigmaRules},
@@ -85,6 +93,14 @@ void PolicyFromJson(const json& j, Policy& p) {
         for (const auto& e : j["exclusions"])
             if (e.is_string() && !e.get<std::string>().empty()) p.exclusions.push_back(text::Widen(e.get<std::string>()));
     }
+    getBool("telemetryFile", p.telemetryFile);
+    getBool("telemetryRegistry", p.telemetryRegistry);
+    getBool("telemetryImageLoad", p.telemetryImageLoad);
+    getBool("telemetryDriverLoad", p.telemetryDriverLoad);
+    getBool("telemetryThreads", p.telemetryThreads);
+    getBool("telemetryProcessAccess", p.telemetryProcessAccess);
+    getBool("telemetryNetwork", p.telemetryNetwork);
+    getBool("telemetryDns", p.telemetryDns);
     getBool("tamperProtection", p.tamperProtection);
     getInt("eventRetentionDays", p.eventRetentionDays, 1, 365);
     auto getList = [&](const char* k, std::vector<std::string>& v) {

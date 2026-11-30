@@ -20,6 +20,7 @@
 #include "driver_client.h"
 #include "enrich.h"
 #include "etw_monitor.h"
+#include "etw_network.h"
 #include "file_scan_service.h"
 #include "ipc_server.h"
 #include "process_table.h"
@@ -27,6 +28,7 @@
 #include "remediation.h"
 #include "scanner.h"
 #include "storage.h"
+#include "telemetry.h"
 #include "yara_engine.h"
 
 namespace bastion::agent {
@@ -57,6 +59,7 @@ public:
     Remediator& remediator() { return remediator_; }
     ScanManager& scanner() { return *scanner_; }
     std::shared_ptr<const sigma::RuleSet> sigmaRules() const;
+    std::shared_ptr<sigma::Correlator> correlator() const;
     std::shared_ptr<const Policy> CurrentPolicy() const;
 
     void Broadcast(const std::string& topic, const json& data);
@@ -94,6 +97,14 @@ private:
     void HandleTamper(const RawEvent& ev);
     void HandleExit(const RawEvent& ev);
     void HandleFileScanEvent(const RawEvent& ev);
+    // File, registry, network, DNS, image/driver load, remote thread and
+    // process access events: Sigma + correlation, response, storage.
+    void HandleTelemetry(RawEvent& ev);
+    bool DuplicateTelemetry(const std::string& key, int64_t nowMs);
+    std::wstring ProcessImage(uint32_t pid, std::wstring* user = nullptr);
+    std::wstring KernelPathToDos(const std::wstring& path);
+    void ApplyTelemetryPolicy();
+    uint32_t FindLsassPid();
 
     // ---- rules
     void LoadRules();
@@ -122,6 +133,7 @@ private:
     YaraEngine yara_;
     DriverClient driver_;
     EtwProcessMonitor etw_;
+    EtwNetworkMonitor network_;
     Remediator remediator_;
     std::unique_ptr<ScanManager> scanner_;
     std::unique_ptr<FileScanService> fileScan_;
@@ -130,6 +142,13 @@ private:
 
     mutable std::mutex rulesMu_;
     std::shared_ptr<const sigma::RuleSet> sigma_;
+    std::shared_ptr<sigma::Correlator> correlator_;
+    // telemetry: dedupe of chatty events, DNS answers for connection hostnames
+    std::mutex telemetryMu_;
+    std::map<std::string, int64_t> recentTelemetry_;
+    std::map<std::wstring, std::wstring> dnsNames_;   // ip -> last query name
+    std::map<std::string, uint64_t> telemetryCounts_;
+    bool networkTelemetry_ = false, dnsTelemetry_ = false;
     mutable std::mutex policyMu_;
     std::shared_ptr<const Policy> policy_;
     std::mutex recentFilesMu_;

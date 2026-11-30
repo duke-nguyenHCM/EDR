@@ -343,6 +343,7 @@ static VOID BstPortDisconnect(_In_opt_ PVOID ConnectionCookie)
      * the session: a reconnecting agent re-enables them explicitly. */
     InterlockedExchange(&g_Bst.VerdictEnabled, 0);
     InterlockedExchange(&g_Bst.ScanFlags, 0);
+    InterlockedExchange(&g_Bst.TelemetryFlags, 0);
     g_Bst.ClientProcessId = NULL;
 }
 
@@ -502,6 +503,21 @@ static NTSTATUS BstHandleCommand(_In_reads_bytes_(InputLength) PUCHAR Input, _In
         return BstScanCloseSection(cmd->ScanId);
     }
 
+    case BstCmdSetTelemetry: {
+        BST_CMD_SET_TELEMETRY *cmd = (BST_CMD_SET_TELEMETRY *)Input;
+        ULONG i;
+        if (InputLength < sizeof(*cmd)) {
+            return STATUS_INVALID_PARAMETER;
+        }
+        for (i = 0; i < BST_MAX_WATCHED_PIDS; i++) {
+            InterlockedExchange(&g_Bst.WatchedPids[i], (LONG)cmd->WatchedPids[i]);
+        }
+        InterlockedExchange(&g_Bst.TelemetryFlags, (LONG)(cmd->Flags & (BST_TEL_FILE | BST_TEL_REGISTRY | BST_TEL_IMAGE |
+                                                                       BST_TEL_DRIVER | BST_TEL_THREAD | BST_TEL_ACCESS)));
+        BST_LOG("telemetry flags 0x%X", cmd->Flags);
+        return STATUS_SUCCESS;
+    }
+
     case BstCmdGetStats: {
         BST_DRIVER_STATS stats;
         if (Output == NULL || OutputLength < sizeof(stats)) {
@@ -523,6 +539,8 @@ static NTSTATUS BstHandleCommand(_In_reads_bytes_(InputLength) PUCHAR Input, _In
         stats.FileScanTimeouts = (unsigned long long)g_Bst.FileScanTimeouts;
         stats.FilesBlocked = (unsigned long long)g_Bst.FilesBlocked;
         stats.FileScansQueued = (unsigned long long)g_Bst.FileScansQueued;
+        stats.TelemetryEvents = (unsigned long long)g_Bst.TelemetryEvents;
+        stats.TelemetryDropped = (unsigned long long)g_Bst.TelemetryDropped;
         RtlCopyMemory(Output, &stats, sizeof(stats));
         *Returned = sizeof(stats);
         return STATUS_SUCCESS;

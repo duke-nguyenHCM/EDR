@@ -36,6 +36,16 @@ struct Policy {
     uint32_t onAccessMaxMB = 16;                          // larger files are scanned asynchronously
     std::vector<std::wstring> exclusions;                 // path prefixes never scanned / remediated
 
+    // EDR telemetry beyond process creation (Sysmon-like event types)
+    bool telemetryFile = true;                            // file create / overwrite / rename / delete
+    bool telemetryRegistry = true;                        // persistence and defense-evasion locations
+    bool telemetryImageLoad = true;                       // DLL loads (stored only when a rule matches)
+    bool telemetryDriverLoad = true;
+    bool telemetryThreads = true;                         // threads created in other processes
+    bool telemetryProcessAccess = true;                   // handles opened to LSASS
+    bool telemetryNetwork = true;                         // TCP connections
+    bool telemetryDns = true;                             // DNS queries
+
     // Agent
     bool tamperProtection = true;
     int eventRetentionDays = 14;

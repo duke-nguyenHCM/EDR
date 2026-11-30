@@ -79,6 +79,35 @@ static PACCESS_MASK BstDesiredAccess(_In_ POB_PRE_OPERATION_INFORMATION Info, _O
     return &Info->Parameters->DuplicateHandleInformation.DesiredAccess;
 }
 
+/* process_access telemetry: handles to watched processes (LSASS) that allow
+ * reading or changing their memory or threads. */
+static VOID BstObserveProcessAccess(_In_ POB_PRE_OPERATION_INFORMATION Info)
+{
+    HANDLE targetPid;
+    HANDLE sourcePid;
+    ACCESS_MASK wanted;
+
+    if (Info->KernelHandle || !(g_Bst.TelemetryFlags & BST_TEL_ACCESS)) {
+        return;
+    }
+    targetPid = PsGetProcessId((PEPROCESS)Info->Object);
+    if (!BstIsWatchedPid(targetPid)) {
+        return;
+    }
+    sourcePid = PsGetCurrentProcessId();
+    if (sourcePid == targetPid || BstIsProtectedPid(sourcePid)) {
+        return;
+    }
+    wanted = Info->Operation == OB_OPERATION_HANDLE_CREATE
+                 ? Info->Parameters->CreateHandleInformation.OriginalDesiredAccess
+                 : Info->Parameters->DuplicateHandleInformation.OriginalDesiredAccess;
+    if ((wanted & (BST_PROCESS_VM_READ | BST_PROCESS_VM_WRITE | BST_PROCESS_VM_OPERATION |
+                   BST_PROCESS_CREATE_THREAD | BST_PROCESS_DUP_HANDLE)) == 0) {
+        return;
+    }
+    BstReportProcessAccess(sourcePid, targetPid, wanted, Info->Operation != OB_OPERATION_HANDLE_CREATE);
+}
+
 static OB_PREOP_CALLBACK_STATUS BstPreProcessHandle(_In_ PVOID Context, _Inout_ POB_PRE_OPERATION_INFORMATION Info)
 {
     HANDLE targetPid;
@@ -88,6 +117,7 @@ static OB_PREOP_CALLBACK_STATUS BstPreProcessHandle(_In_ PVOID Context, _Inout_ 
 
     UNREFERENCED_PARAMETER(Context);
 
+    BstObserveProcessAccess(Info);
     if (Info->KernelHandle || !(g_Bst.ProtectionFlags & BST_PROTECT_PROCESS)) {
         return OB_PREOP_SUCCESS;
     }

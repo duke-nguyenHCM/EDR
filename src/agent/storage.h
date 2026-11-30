@@ -72,6 +72,22 @@ struct ScanRecord {
     std::string status;        // running | completed | cancelled | failed
 };
 
+// One telemetry event (file, registry, network, DNS, image/driver load,
+// remote thread, process access). Fields are Sysmon-named, stored as JSON.
+struct TelemetryRecord {
+    int64_t id = 0;
+    int64_t ts = 0;            // unix ms
+    std::string category;      // Sigma logsource category
+    uint32_t pid = 0;
+    std::string image;         // acting process
+    std::string target;        // main object: file, key, destination, query, loaded image, target process
+    std::string user;
+    std::string fields;        // JSON object of Sysmon fields
+    std::string verdict;       // "", "alert", "killed"
+    int threats = 0;
+};
+
+json ToJson(const TelemetryRecord& t);
 json ToJson(const EventRecord& e);
 json ToJson(const ThreatRecord& t);
 json ToJson(const ScanRecord& s);
@@ -95,6 +111,11 @@ public:
     int64_t CountThreats(const std::string& status, int64_t sinceMs = 0);
 
     std::vector<EventRecord> ListEvents(int limit, int64_t beforeId, const std::string& search);
+
+    void QueueTelemetry(TelemetryRecord t);
+    std::vector<TelemetryRecord> ListTelemetry(int limit, int64_t beforeId, const std::string& category,
+                                               const std::string& search);
+    json TelemetryCounts(int64_t sinceMs);
     int64_t CountEvents(int64_t sinceMs);
 
     int64_t InsertScan(ScanRecord& s);
@@ -117,6 +138,8 @@ private:
     std::mutex queueMu_;
     std::condition_variable queueCv_;
     std::vector<EventRecord> pending_;
+    std::vector<TelemetryRecord> pendingTelemetry_;
+    std::atomic<int64_t> nextTelemetryId_{1};
     std::vector<std::pair<int64_t, std::pair<std::string, int>>> pendingVerdicts_;
     std::thread writer_;
     bool stop_ = false;

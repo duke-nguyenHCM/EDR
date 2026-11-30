@@ -80,6 +80,7 @@
     <ClCompile Include="protect.c" />
     <ClCompile Include="registry.c" />
     <ClCompile Include="scan.c" />
+    <ClCompile Include="telemetry.c" />
     <ClCompile Include="util.c" />
   </ItemGroup>
   <ItemGroup>

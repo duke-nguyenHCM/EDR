@@ -13,6 +13,8 @@
  *   3. Response: kernel-mode process termination on request of the agent.
  *   4. On-access / on-write file scanning (scan.c): opens of unknown files
  *      wait for an agent verdict, modified files are reported after close.
+ *   5. Telemetry (telemetry.c): image and driver loads, remote threads,
+ *      access to watched processes, file activity and registry changes.
  */
 #pragma once
 
@@ -26,6 +28,7 @@
 #define BST_MAX_TRUST_CANDIDATES 8
 #define BST_MAX_PROTECTED_PATHS 16
 #define BST_MAX_INFLIGHT_SCANS  128
+#define BST_NEW_PROCESS_SLOTS   64
 #define BST_MAX_SCAN_PATH_BYTES (8u * 1024u)
 
 #ifndef STATUS_VIRUS_INFECTED
@@ -39,6 +42,8 @@
 
 /* Access rights (defined locally so we do not depend on which WDK header exports them). */
 #define BST_PROCESS_TERMINATE           0x0001
+#define BST_PROCESS_VM_READ             0x0010
+#define BST_PROCESS_DUP_HANDLE          0x0040
 #define BST_PROCESS_CREATE_THREAD       0x0002
 #define BST_PROCESS_VM_OPERATION        0x0008
 #define BST_PROCESS_VM_WRITE            0x0020
@@ -47,6 +52,7 @@
 #define BST_PROCESS_QUERY_LIMITED       0x1000
 
 #define BST_THREAD_TERMINATE            0x0001
+#define BST_THREAD_QUERY_INFORMATION    0x0040
 #define BST_THREAD_SUSPEND_RESUME       0x0002
 #define BST_THREAD_SET_CONTEXT          0x0010
 #define BST_THREAD_SET_INFORMATION      0x0020
@@ -172,6 +178,28 @@ typedef struct _BST_GLOBALS {
     BOOLEAN         ScanLockInitialized;
     BST_SCAN_ENTRY  Scans[BST_MAX_INFLIGHT_SCANS];
 
+    /* telemetry (telemetry.c) */
+    volatile LONG   TelemetryFlags;          /* BST_TEL_* */
+    volatile LONG   WatchedPids[BST_MAX_WATCHED_PIDS];
+    volatile LONG64 TelemetryEvents;
+    volatile LONG64 TelemetryDropped;
+    BOOLEAN         ImageNotifyRegistered;
+    BOOLEAN         ThreadNotifyRegistered;
+    KSPIN_LOCK      NewProcessLock;
+    ULONG           NewProcessNext;
+    struct {
+        HANDLE ProcessId;
+        HANDLE CreatorPid;
+    } NewProcesses[BST_NEW_PROCESS_SLOTS];
+    KSPIN_LOCK      AccessRateLock;
+    ULONG           RecentAccessNext;
+    struct {
+        HANDLE      Source;
+        HANDLE      Target;
+        ACCESS_MASK Access;
+        ULONGLONG   Time;
+    } RecentAccess[32];
+
     /* protected processes (lock-free reads, interlocked writes) */
     volatile LONG   ProtectedPids[BST_MAX_PROTECTED_PIDS];
 
@@ -254,6 +282,20 @@ VOID     BstRegistryShutdown(VOID);
 /* fsfilter.c */
 extern CONST FLT_REGISTRATION BstFilterRegistration;
 BOOLEAN  BstIsProtectedName(_In_ PFLT_FILE_NAME_INFORMATION NameInfo);
+
+/* telemetry.c */
+NTSTATUS BstTelemetryInitialize(VOID);
+VOID     BstTelemetryShutdown(VOID);
+VOID     BstTelemetryNoteNewProcess(_In_ HANDLE ProcessId, _In_ HANDLE CreatorPid);
+BOOLEAN  BstIsWatchedPid(_In_ HANDLE ProcessId);
+VOID     BstReportProcessAccess(_In_ HANDLE SourcePid, _In_ HANDLE TargetPid, _In_ ACCESS_MASK Access,
+                                _In_ BOOLEAN Duplicate);
+VOID     BstReportFileActivity(_In_ BST_FILE_ACTIVITY_KIND Kind, _In_ HANDLE ProcessId, _In_ PCUNICODE_STRING Path,
+                               _In_opt_ PCUNICODE_STRING Source);
+BOOLEAN  BstIsWatchedRegistryKey(_In_ PCUNICODE_STRING KeyName);
+VOID     BstReportRegistry(_In_ BST_REGISTRY_KIND Kind, _In_ HANDLE ProcessId, _In_ PCUNICODE_STRING KeyName,
+                           _In_opt_ PCUNICODE_STRING ValueName, _In_ ULONG ValueType,
+                           _In_reads_bytes_opt_(DataSize) PVOID Data, _In_ ULONG DataSize);
 
 /* scan.c */
 extern CONST FLT_CONTEXT_REGISTRATION BstContextRegistration[];

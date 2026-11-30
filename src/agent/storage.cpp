@@ -113,6 +113,14 @@ constexpr const char* kThreatColumns =
 
 }  // namespace
 
+json ToJson(const TelemetryRecord& t) {
+    json fields = json::parse(t.fields, nullptr, false);
+    return json{{"id", t.id},         {"ts", t.ts},         {"category", t.category}, {"pid", t.pid},
+                {"image", t.image},   {"target", t.target}, {"user", t.user},
+                {"fields", fields.is_discarded() ? json::object() : fields},
+                {"verdict", t.verdict}, {"threats", t.threats}};
+}
+
 json ToJson(const EventRecord& e) {
     return json{{"id", e.id},           {"ts", e.ts},
                 {"pid", e.pid},         {"ppid", e.ppid},
@@ -195,6 +203,11 @@ bool Storage::Open(const std::wstring& path, std::string* error) {
         " resolved_ts INTEGER DEFAULT 0);"
         "CREATE INDEX IF NOT EXISTS idx_threats_ts ON threats(ts);"
         "CREATE INDEX IF NOT EXISTS idx_threats_status ON threats(status);"
+        "CREATE TABLE IF NOT EXISTS telemetry("
+        " id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, category TEXT, pid INTEGER, image TEXT, target TEXT,"
+        " user TEXT, fields TEXT, verdict TEXT, threats INTEGER DEFAULT 0);"
+        "CREATE INDEX IF NOT EXISTS telemetry_ts ON telemetry(ts);"
+        "CREATE INDEX IF NOT EXISTS telemetry_category ON telemetry(category, id);"
         "CREATE TABLE IF NOT EXISTS scans("
         " id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT, target TEXT, trigger TEXT, started INTEGER,"
         " finished INTEGER, files INTEGER, detections INTEGER, errors INTEGER, skipped INTEGER, bytes INTEGER,"
@@ -206,6 +219,10 @@ bool Storage::Open(const std::wstring& path, std::string* error) {
     {
         Stmt s(db_, "SELECT COALESCE(MAX(id), 0) FROM events");
         if (s.Step()) nextEventId_ = s.Int(0) + 1;
+    }
+    {
+        Stmt s(db_, "SELECT COALESCE(MAX(id), 0) FROM telemetry");
+        if (s.Step()) nextTelemetryId_ = s.Int(0) + 1;
     }
     // Scans interrupted by a reboot/crash.
     Exec("UPDATE scans SET status='cancelled' WHERE status='running';");
@@ -230,6 +247,14 @@ void Storage::Close() {
     }
 }
 
+void Storage::QueueTelemetry(TelemetryRecord t) {
+    std::lock_guard<std::mutex> lock(queueMu_);
+    if (pendingTelemetry_.size() > 20000) return;  // back-pressure
+    t.id = nextTelemetryId_++;
+    pendingTelemetry_.push_back(std::move(t));
+    if (pendingTelemetry_.size() >= 256) queueCv_.notify_one();
+}
+
 void Storage::QueueEvent(EventRecord e) {
     std::lock_guard<std::mutex> lock(queueMu_);
     if (pending_.size() > 20000) return;  // back-pressure: drop rather than grow unbounded
@@ -244,20 +269,34 @@ void Storage::UpdateEventVerdict(int64_t id, const std::string& verdict, int thr
 
 void Storage::WriterLoop() {
     std::vector<EventRecord> batch;
+    std::vector<TelemetryRecord> telemetry;
     std::vector<std::pair<int64_t, std::pair<std::string, int>>> verdicts;
     for (;;) {
         bool stopping;
         {
             std::unique_lock<std::mutex> lock(queueMu_);
-            queueCv_.wait_for(lock, std::chrono::milliseconds(500), [&] { return stop_ || pending_.size() >= 256; });
+            queueCv_.wait_for(lock, std::chrono::milliseconds(500),
+                              [&] { return stop_ || pending_.size() >= 256 || pendingTelemetry_.size() >= 256; });
             batch.swap(pending_);
+            telemetry.swap(pendingTelemetry_);
             verdicts.swap(pendingVerdicts_);
             stopping = stop_;
         }
-        if (!batch.empty() || !verdicts.empty()) {
+        if (!batch.empty() || !verdicts.empty() || !telemetry.empty()) {
             std::lock_guard<std::mutex> lock(dbMu_);
             Exec("BEGIN;");
             FlushPending(batch);
+            if (!telemetry.empty()) {
+                Stmt s(db_,
+                       "INSERT OR REPLACE INTO telemetry(id, ts, category, pid, image, target, user, fields, verdict,"
+                       " threats) VALUES(?,?,?,?,?,?,?,?,?,?)");
+                for (const auto& t : telemetry) {
+                    s.Bind(1, t.id).Bind(2, t.ts).Bind(3, t.category).Bind(4, int64_t(t.pid)).Bind(5, t.image);
+                    s.Bind(6, t.target).Bind(7, t.user).Bind(8, t.fields).Bind(9, t.verdict).Bind(10, int64_t(t.threats));
+                    s.Run();
+                }
+                telemetry.clear();
+            }
             if (!verdicts.empty()) {
                 Stmt s(db_, "UPDATE events SET verdict=?, threats=? WHERE id=?");
                 for (auto& [id, v] : verdicts) s.Bind(1, v.first).Bind(2, v.second).Bind(3, id).Run();
@@ -359,6 +398,49 @@ int64_t Storage::CountThreats(const std::string& status, int64_t sinceMs) {
     s.Bind(1, sinceMs);
     if (!status.empty()) s.Bind(2, status);
     return s.Step() ? s.Int(0) : 0;
+}
+
+std::vector<TelemetryRecord> Storage::ListTelemetry(int limit, int64_t beforeId, const std::string& category,
+                                                    const std::string& search) {
+    std::lock_guard<std::mutex> lock(dbMu_);
+    std::string sql =
+        "SELECT id, ts, category, pid, image, target, user, fields, verdict, threats FROM telemetry"
+        " WHERE (?1 <= 0 OR id < ?1)";
+    if (!category.empty()) sql += " AND category = ?2";
+    if (!search.empty())
+        sql += " AND (image LIKE ?3 ESCAPE '\\' OR target LIKE ?3 ESCAPE '\\' OR user LIKE ?3 ESCAPE '\\'"
+               " OR fields LIKE ?3 ESCAPE '\\')";
+    sql += " ORDER BY id DESC LIMIT ?4";
+    Stmt s(db_, sql.c_str());
+    s.Bind(1, beforeId);
+    if (!category.empty()) s.Bind(2, category);
+    if (!search.empty()) s.Bind(3, LikePattern(search));
+    s.Bind(4, int64_t(limit));
+    std::vector<TelemetryRecord> out;
+    while (s.Step()) {
+        TelemetryRecord t;
+        t.id = s.Int(0);
+        t.ts = s.Int(1);
+        t.category = s.Text(2);
+        t.pid = static_cast<uint32_t>(s.Int(3));
+        t.image = s.Text(4);
+        t.target = s.Text(5);
+        t.user = s.Text(6);
+        t.fields = s.Text(7);
+        t.verdict = s.Text(8);
+        t.threats = static_cast<int>(s.Int(9));
+        out.push_back(std::move(t));
+    }
+    return out;
+}
+
+json Storage::TelemetryCounts(int64_t sinceMs) {
+    std::lock_guard<std::mutex> lock(dbMu_);
+    Stmt s(db_, "SELECT category, COUNT(*) FROM telemetry WHERE ts >= ? GROUP BY category");
+    s.Bind(1, sinceMs);
+    json out = json::object();
+    while (s.Step()) out[s.Text(0)] = s.Int(1);
+    return out;
 }
 
 std::vector<EventRecord> Storage::ListEvents(int limit, int64_t beforeId, const std::string& search) {
@@ -550,6 +632,16 @@ void Storage::Prune(int eventRetentionDays, int threatRetentionDays) {
     {
         Stmt s(db_, "DELETE FROM events WHERE id <= (SELECT MAX(id) FROM events) - ?");
         s.Bind(1, kMaxEvents);
+        s.Run();
+    }
+    {
+        Stmt s(db_, "DELETE FROM telemetry WHERE ts < ?");
+        s.Bind(1, now - int64_t(eventRetentionDays) * kDayMs);
+        s.Run();
+    }
+    {
+        Stmt s(db_, "DELETE FROM telemetry WHERE id <= (SELECT MAX(id) FROM telemetry) - ?");
+        s.Bind(1, kMaxEvents * 2);
         s.Run();
     }
     {

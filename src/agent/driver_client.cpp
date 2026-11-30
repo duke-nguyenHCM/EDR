@@ -103,6 +103,68 @@ bool ParseDriverEvent(const uint8_t* data, size_t size, RawEvent& ev) {
             ev.pid = fs.ProcessId;
             return ReadString(data, size, fs.PathOffset, fs.PathLength, ev.filePath) && !ev.filePath.empty();
         }
+        case BstEventImageLoad: {
+            if (size < sizeof(BST_IMAGE_LOAD_EVENT)) return false;
+            BST_IMAGE_LOAD_EVENT il;
+            std::memcpy(&il, data, sizeof(il));
+            ev.type = RawEvent::Type::ImageLoad;
+            ev.pid = il.ProcessId;
+            ev.flags = il.Flags;
+            ev.imageBase = il.ImageBase;
+            ev.imageSize = il.ImageSize;
+            ev.signatureLevel = il.SignatureLevel;
+            return ReadString(data, size, il.PathOffset, il.PathLength, ev.filePath) && !ev.filePath.empty();
+        }
+        case BstEventRemoteThread: {
+            if (size < sizeof(BST_REMOTE_THREAD_EVENT)) return false;
+            BST_REMOTE_THREAD_EVENT rt;
+            std::memcpy(&rt, data, sizeof(rt));
+            ev.type = RawEvent::Type::RemoteThread;
+            ev.sourcePid = rt.SourceProcessId;
+            ev.targetPid = rt.TargetProcessId;
+            ev.startAddress = rt.StartAddress;
+            return true;
+        }
+        case BstEventProcessAccess: {
+            if (size < sizeof(BST_PROCESS_ACCESS_EVENT)) return false;
+            BST_PROCESS_ACCESS_EVENT pa;
+            std::memcpy(&pa, data, sizeof(pa));
+            ev.type = RawEvent::Type::ProcessAccess;
+            ev.sourcePid = pa.SourceProcessId;
+            ev.targetPid = pa.TargetProcessId;
+            ev.access = pa.DesiredAccess;
+            ev.flags = pa.Flags;
+            return true;
+        }
+        case BstEventFileActivity: {
+            if (size < sizeof(BST_FILE_ACTIVITY_EVENT)) return false;
+            BST_FILE_ACTIVITY_EVENT fa;
+            std::memcpy(&fa, data, sizeof(fa));
+            ev.type = RawEvent::Type::FileActivity;
+            ev.kind = fa.Kind;
+            ev.pid = fa.ProcessId;
+            return ReadString(data, size, fa.PathOffset, fa.PathLength, ev.filePath) &&
+                   ReadString(data, size, fa.SourceOffset, fa.SourceLength, ev.sourcePath) && !ev.filePath.empty();
+        }
+        case BstEventRegistry: {
+            if (size < sizeof(BST_REGISTRY_EVENT)) return false;
+            BST_REGISTRY_EVENT re;
+            std::memcpy(&re, data, sizeof(re));
+            ev.type = RawEvent::Type::Registry;
+            ev.kind = re.Kind;
+            ev.pid = re.ProcessId;
+            ev.regType = re.ValueType;
+            ev.regDataSize = re.DataSize;
+            if (!ReadString(data, size, re.KeyOffset, re.KeyLength, ev.regKey) ||
+                !ReadString(data, size, re.ValueOffset, re.ValueLength, ev.regValue))
+                return false;
+            if (re.DataLength != 0) {
+                if (re.DataOffset > size || re.DataLength > size - re.DataOffset || re.DataLength > BST_MAX_REGISTRY_DATA)
+                    return false;
+                ev.regData.assign(data + re.DataOffset, data + re.DataOffset + re.DataLength);
+            }
+            return !ev.regKey.empty();
+        }
         default:
             return false;
     }
@@ -324,6 +386,15 @@ bool DriverClient::SetScanGeneration(uint32_t generation) {
     cmd.Header.Command = BstCmdSetScanGeneration;
     cmd.Header.Size = sizeof(cmd);
     cmd.Generation = generation;
+    return Send(&cmd, sizeof(cmd), nullptr, 0, nullptr);
+}
+
+bool DriverClient::SetTelemetry(uint32_t flags, const std::vector<uint32_t>& watchedPids) {
+    BST_CMD_SET_TELEMETRY cmd{};
+    cmd.Header.Command = BstCmdSetTelemetry;
+    cmd.Header.Size = sizeof(cmd);
+    cmd.Flags = flags;
+    for (size_t i = 0; i < watchedPids.size() && i < BST_MAX_WATCHED_PIDS; ++i) cmd.WatchedPids[i] = watchedPids[i];
     return Send(&cmd, sizeof(cmd), nullptr, 0, nullptr);
 }
 

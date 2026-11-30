@@ -28,6 +28,7 @@
 /* Post-create work requested by pre-create (completion context bits). */
 #define BST_POST_CHECK_PROTECT 0x1   /* by-id open: protection check needs the name */
 #define BST_POST_SCAN          0x2   /* on-access scan */
+#define BST_POST_FILE_EVENT    0x4   /* file create / overwrite / delete-on-close telemetry */
 
 typedef enum _BST_PROTECT_DECISION {
     BstProtectAllow = 0,
@@ -158,6 +159,77 @@ static BOOLEAN BstCallerIsExempt(_In_ PFLT_CALLBACK_DATA Data)
     return BstIsProtectedPid(PsGetCurrentProcessId());
 }
 
+/* file_event telemetry: user-mode opens that create, overwrite or delete a file. */
+static BOOLEAN BstFileEventWanted(_In_ PFLT_CALLBACK_DATA Data)
+{
+    PFLT_IO_PARAMETER_BLOCK iopb = Data->Iopb;
+    PFILE_OBJECT fileObject = iopb->TargetFileObject;
+    ULONG options = iopb->Parameters.Create.Options;
+    ULONG disposition = (options >> 24) & 0xFF;
+
+    if (!(g_Bst.TelemetryFlags & BST_TEL_FILE) || Data->RequestorMode == KernelMode) {
+        return FALSE;
+    }
+    if (disposition == FILE_OPEN && !FlagOn(options, FILE_DELETE_ON_CLOSE)) {
+        return FALSE;
+    }
+    if (FlagOn(options, FILE_DIRECTORY_FILE) || FlagOn(iopb->OperationFlags, SL_OPEN_PAGING_FILE)) {
+        return FALSE;
+    }
+    if (fileObject == NULL || FlagOn(fileObject->Flags, FO_VOLUME_OPEN)) {
+        return FALSE;
+    }
+    return !BstIsProtectedPid(PsGetCurrentProcessId());
+}
+
+static VOID BstFileEventPostCreate(_In_ PFLT_CALLBACK_DATA Data, _In_ PCFLT_RELATED_OBJECTS FltObjects)
+{
+    PFLT_FILE_NAME_INFORMATION nameInfo = NULL;
+    BOOLEAN isDirectory = FALSE;
+    BST_FILE_ACTIVITY_KIND kind;
+
+    switch (Data->IoStatus.Information) {
+    case FILE_CREATED:
+        kind = BstFileActivityCreate;
+        break;
+    case FILE_OVERWRITTEN:
+    case FILE_SUPERSEDED:
+        kind = BstFileActivityOverwrite;
+        break;
+    default:
+        if (!FlagOn(Data->Iopb->Parameters.Create.Options, FILE_DELETE_ON_CLOSE)) {
+            return;
+        }
+        kind = BstFileActivityDelete;
+        break;
+    }
+    if (NT_SUCCESS(FltIsDirectory(FltObjects->FileObject, FltObjects->Instance, &isDirectory)) && isDirectory) {
+        return;
+    }
+    if (!NT_SUCCESS(FltGetFileNameInformation(Data, FLT_FILE_NAME_NORMALIZED | FLT_FILE_NAME_QUERY_DEFAULT,
+                                              &nameInfo))) {
+        return;
+    }
+    if (NT_SUCCESS(FltParseFileNameInformation(nameInfo)) && nameInfo->Stream.Length == 0 &&
+        !BstIsProtectedName(nameInfo)) {
+        BstReportFileActivity(kind, (HANDLE)(ULONG_PTR)FltGetRequestorProcessId(Data), &nameInfo->Name, NULL);
+    }
+    FltReleaseFileNameInformation(nameInfo);
+}
+
+static VOID BstPostCreateWork(_Inout_ PFLT_CALLBACK_DATA Data, _In_ PCFLT_RELATED_OBJECTS FltObjects, _In_ ULONG Post)
+{
+    if (Post & BST_POST_SCAN) {
+        BstScanPostCreate(Data, FltObjects);
+        if (!NT_SUCCESS(Data->IoStatus.Status)) {
+            return; /* blocked as infected */
+        }
+    }
+    if (Post & BST_POST_FILE_EVENT) {
+        BstFileEventPostCreate(Data, FltObjects);
+    }
+}
+
 static BST_PROTECT_DECISION BstProtectPreCreate(_Inout_ PFLT_CALLBACK_DATA Data)
 {
     PFLT_IO_PARAMETER_BLOCK iopb = Data->Iopb;
@@ -227,6 +299,9 @@ static FLT_PREOP_CALLBACK_STATUS FLTAPI BstPreCreate(_Inout_ PFLT_CALLBACK_DATA 
     if (BstScanWantsOpen(Data)) {
         post |= BST_POST_SCAN;
     }
+    if (BstFileEventWanted(Data)) {
+        post |= BST_POST_FILE_EVENT;
+    }
     if (post == 0) {
         return FLT_PREOP_SUCCESS_NO_CALLBACK;
     }
@@ -252,9 +327,7 @@ static FLT_POSTOP_CALLBACK_STATUS FLTAPI BstPostCreate(_Inout_ PFLT_CALLBACK_DAT
         return FLT_POSTOP_FINISHED_PROCESSING;
     }
     if (!(post & BST_POST_CHECK_PROTECT)) {
-        if (post & BST_POST_SCAN) {
-            BstScanPostCreate(Data, FltObjects);
-        }
+        BstPostCreateWork(Data, FltObjects, post);
         return FLT_POSTOP_FINISHED_PROCESSING;
     }
 
@@ -275,9 +348,7 @@ static FLT_POSTOP_CALLBACK_STATUS FLTAPI BstPostCreate(_Inout_ PFLT_CALLBACK_DAT
         Data->IoStatus.Information = 0;
         return FLT_POSTOP_FINISHED_PROCESSING;
     }
-    if (post & BST_POST_SCAN) {
-        BstScanPostCreate(Data, FltObjects);
-    }
+    BstPostCreateWork(Data, FltObjects, post);
     return FLT_POSTOP_FINISHED_PROCESSING;
 }
 
@@ -318,6 +389,69 @@ static BOOLEAN BstIsProtectedDestination(_In_ PFLT_CALLBACK_DATA Data, _In_ PCFL
     return protectedDest;
 }
 
+/* file_rename / file_delete telemetry (reported when requested). */
+static VOID BstFileEventSetInformation(_In_ PFLT_CALLBACK_DATA Data, _In_ PCFLT_RELATED_OBJECTS FltObjects,
+                                       _In_ FILE_INFORMATION_CLASS InfoClass, _In_opt_ PVOID Buffer)
+{
+    PFLT_FILE_NAME_INFORMATION source = NULL;
+    PFLT_FILE_NAME_INFORMATION target = NULL;
+    BOOLEAN isDelete = FALSE;
+    BOOLEAN isRename = FALSE;
+    HANDLE pid;
+
+    if (!(g_Bst.TelemetryFlags & BST_TEL_FILE) || Data->RequestorMode == KernelMode || Buffer == NULL) {
+        return;
+    }
+    switch (InfoClass) {
+    case FileDispositionInformation:
+        isDelete = ((PFILE_DISPOSITION_INFORMATION)Buffer)->DeleteFile != FALSE;
+        break;
+    case FileDispositionInformationEx:
+        isDelete = FlagOn(((PFILE_DISPOSITION_INFORMATION_EX)Buffer)->Flags, FILE_DISPOSITION_DELETE);
+        break;
+    case FileRenameInformation:
+    case FileRenameInformationEx:
+        isRename = TRUE;
+        break;
+    default:
+        return;
+    }
+    if (!isDelete && !isRename) {
+        return;
+    }
+    pid = (HANDLE)(ULONG_PTR)FltGetRequestorProcessId(Data);
+    if (BstIsProtectedPid(pid)) {
+        return;
+    }
+    if (!NT_SUCCESS(FltGetFileNameInformation(Data, FLT_FILE_NAME_NORMALIZED | FLT_FILE_NAME_QUERY_DEFAULT,
+                                              &source))) {
+        return;
+    }
+    if (!NT_SUCCESS(FltParseFileNameInformation(source)) || source->Stream.Length != 0 || BstIsProtectedName(source)) {
+        goto Done;
+    }
+    if (isDelete) {
+        BOOLEAN isDirectory = FALSE;
+        if (!(NT_SUCCESS(FltIsDirectory(FltObjects->FileObject, FltObjects->Instance, &isDirectory)) && isDirectory)) {
+            BstReportFileActivity(BstFileActivityDelete, pid, &source->Name, NULL);
+        }
+        goto Done;
+    }
+    {
+        PFILE_RENAME_INFORMATION rename = (PFILE_RENAME_INFORMATION)Buffer;
+        if (NT_SUCCESS(FltGetDestinationFileNameInformation(FltObjects->Instance, FltObjects->FileObject,
+                                                            rename->RootDirectory, rename->FileName,
+                                                            rename->FileNameLength,
+                                                            FLT_FILE_NAME_NORMALIZED | FLT_FILE_NAME_QUERY_DEFAULT,
+                                                            &target))) {
+            BstReportFileActivity(BstFileActivityRename, pid, &target->Name, &source->Name);
+            FltReleaseFileNameInformation(target);
+        }
+    }
+Done:
+    FltReleaseFileNameInformation(source);
+}
+
 static FLT_PREOP_CALLBACK_STATUS FLTAPI BstPreSetInformation(_Inout_ PFLT_CALLBACK_DATA Data,
                                                              _In_ PCFLT_RELATED_OBJECTS FltObjects,
                                                              _Flt_CompletionContext_Outptr_ PVOID *CompletionContext)
@@ -333,6 +467,7 @@ static FLT_PREOP_CALLBACK_STATUS FLTAPI BstPreSetInformation(_Inout_ PFLT_CALLBA
     if (infoClass == FileEndOfFileInformation || infoClass == FileAllocationInformation) {
         BstScanMarkModified(FltObjects); /* size change invalidates the cached verdict */
     }
+    BstFileEventSetInformation(Data, FltObjects, infoClass, buffer);
 
     switch (infoClass) {
     case FileDispositionInformation:
@@ -450,6 +585,7 @@ static NTSTATUS FLTAPI BstFilterUnload(_In_ FLT_FILTER_UNLOAD_FLAGS Flags)
     BstObShutdown();
     BstProcessShutdown();
     BstCommShutdown();
+    BstTelemetryShutdown();
     BstScanClientDisconnected();      /* contexts must be released before unregistering */
     FltUnregisterFilter(g_Bst.Filter);
     g_Bst.Filter = NULL;

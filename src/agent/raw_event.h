@@ -9,7 +9,20 @@
 namespace bastion::agent {
 
 struct RawEvent {
-    enum class Type { ProcessCreate, ProcessExit, Tamper, FileScan };
+    enum class Type {
+        ProcessCreate,
+        ProcessExit,
+        Tamper,
+        FileScan,
+        // telemetry
+        ImageLoad,       // pid (0: kernel driver), filePath, imageBase/imageSize, signatureLevel
+        RemoteThread,    // sourcePid -> targetPid, startAddress
+        ProcessAccess,   // sourcePid -> targetPid, access
+        FileActivity,    // pid, kind (BST_FILE_ACTIVITY_KIND), filePath, sourcePath
+        Registry,        // pid, kind (BST_REGISTRY_KIND), regKey, regValue, regType, regData
+        Network,         // pid, protocol, local/remote address and port, initiated
+        Dns,             // pid, queryName, queryStatus, queryResults
+    };
 
     Type type = Type::ProcessCreate;
     uint64_t sequence = 0;
@@ -43,6 +56,26 @@ struct RawEvent {
     uint32_t scanReason = 0;      // BST_SCAN_REASON
     uint32_t scanFlags = 0;       // BST_SCAN_FLAG_*
     std::wstring filePath;        // NT path
+
+    // telemetry
+    uint32_t kind = 0;
+    std::wstring sourcePath;      // rename: old name (NT path)
+    uint64_t imageBase = 0;
+    uint64_t imageSize = 0;
+    uint32_t signatureLevel = 0;
+    uint64_t startAddress = 0;
+    std::wstring regKey;          // \REGISTRY\... path
+    std::wstring regValue;
+    uint32_t regType = 0;
+    uint32_t regDataSize = 0;
+    std::vector<uint8_t> regData;
+    std::wstring protocol;        // "tcp"
+    bool initiated = false;
+    bool ipv6 = false;
+    std::wstring localIp, remoteIp;
+    uint16_t localPort = 0, remotePort = 0;
+    std::wstring queryName, queryResults;
+    uint32_t queryStatus = 0;
 };
 
 }  // namespace bastion::agent

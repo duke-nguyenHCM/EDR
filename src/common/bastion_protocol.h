@@ -19,7 +19,7 @@
 #define BST_SCAN_PORT_NAME          L"\\BastionScanPort" /* synchronous file scan requests */
 #define BST_DRIVER_SERVICE_NAME     L"BastionDrv"
 #define BST_DRIVER_ALTITUDE         L"328919"
-#define BST_PROTOCOL_VERSION        5u
+#define BST_PROTOCOL_VERSION        6u
 #define BST_DRIVER_VERSION          0x00010000u /* 1.0 */
 
 /* Largest message the driver will ever send (fixed part + strings). */
@@ -45,6 +45,11 @@ typedef enum _BST_EVENT_TYPE {
     BstEventProcessExit   = 2,
     BstEventTamper        = 3,
     BstEventFileScan      = 4,  /* BST_FILE_SCAN_EVENT: async (event queue) or sync (scan port, with reply) */
+    BstEventImageLoad     = 5,  /* BST_IMAGE_LOAD_EVENT: DLL or kernel driver mapped */
+    BstEventRemoteThread  = 6,  /* BST_REMOTE_THREAD_EVENT: thread created in another process */
+    BstEventProcessAccess = 7,  /* BST_PROCESS_ACCESS_EVENT: handle to a watched process */
+    BstEventFileActivity  = 8,  /* BST_FILE_ACTIVITY_EVENT: create / overwrite / rename / delete */
+    BstEventRegistry      = 9,  /* BST_REGISTRY_EVENT: change of a watched registry location */
 } BST_EVENT_TYPE;
 
 typedef enum _BST_TAMPER_KIND {
@@ -136,6 +141,82 @@ typedef struct _BST_FILE_SCAN_EVENT {
     unsigned int        PathLength;
 } BST_FILE_SCAN_EVENT;
 
+/* ---- telemetry (enabled per kind with BstCmdSetTelemetry) ---- */
+
+#define BST_IMAGE_FLAG_KERNEL        0x00000001u /* kernel driver (ProcessId is 0) */
+
+typedef struct _BST_IMAGE_LOAD_EVENT {
+    BST_EVENT_HEADER    Header;
+    unsigned int        ProcessId;
+    unsigned int        Flags;           /* BST_IMAGE_FLAG_* */
+    unsigned long long  ImageBase;
+    unsigned long long  ImageSize;
+    unsigned int        SignatureLevel;  /* SE_SIGNING_LEVEL_* (Windows 8.1+), 0 unknown */
+    unsigned int        SignatureType;   /* SE_IMAGE_SIGNATURE_TYPE */
+    unsigned int        PathOffset;      /* NT path */
+    unsigned int        PathLength;
+} BST_IMAGE_LOAD_EVENT;
+
+typedef struct _BST_REMOTE_THREAD_EVENT {
+    BST_EVENT_HEADER    Header;
+    unsigned int        SourceProcessId;
+    unsigned int        TargetProcessId;
+    unsigned int        ThreadId;
+    unsigned int        Reserved;
+    unsigned long long  StartAddress;    /* Win32 start address, 0 if unknown */
+} BST_REMOTE_THREAD_EVENT;
+
+#define BST_ACCESS_FLAG_DUPLICATE    0x00000001u
+
+typedef struct _BST_PROCESS_ACCESS_EVENT {
+    BST_EVENT_HEADER    Header;
+    unsigned int        SourceProcessId;
+    unsigned int        TargetProcessId;
+    unsigned int        DesiredAccess;
+    unsigned int        Flags;           /* BST_ACCESS_FLAG_* */
+} BST_PROCESS_ACCESS_EVENT;
+
+typedef enum _BST_FILE_ACTIVITY_KIND {
+    BstFileActivityCreate    = 1,
+    BstFileActivityOverwrite = 2,
+    BstFileActivityRename    = 3,
+    BstFileActivityDelete    = 4,
+} BST_FILE_ACTIVITY_KIND;
+
+typedef struct _BST_FILE_ACTIVITY_EVENT {
+    BST_EVENT_HEADER    Header;
+    unsigned int        Kind;            /* BST_FILE_ACTIVITY_KIND */
+    unsigned int        ProcessId;
+    unsigned int        PathOffset;      /* NT path (rename: new name) */
+    unsigned int        PathLength;
+    unsigned int        SourceOffset;    /* rename: old name */
+    unsigned int        SourceLength;
+} BST_FILE_ACTIVITY_EVENT;
+
+typedef enum _BST_REGISTRY_KIND {
+    BstRegistryCreateKey   = 1,
+    BstRegistrySetValue    = 2,
+    BstRegistryDeleteKey   = 3,
+    BstRegistryDeleteValue = 4,
+    BstRegistryRenameKey   = 5,
+} BST_REGISTRY_KIND;
+
+#define BST_MAX_REGISTRY_DATA        512u
+
+typedef struct _BST_REGISTRY_EVENT {
+    BST_EVENT_HEADER    Header;
+    unsigned int        Kind;            /* BST_REGISTRY_KIND */
+    unsigned int        ProcessId;
+    unsigned int        ValueType;       /* REG_* (set value) */
+    unsigned int        DataSize;        /* full size of the value data */
+    unsigned int        KeyOffset;       /* \REGISTRY\... key path */
+    unsigned int        KeyLength;
+    unsigned int        ValueOffset;     /* value name (set/delete value), new name (rename) */
+    unsigned int        ValueLength;
+    unsigned int        DataOffset;      /* first BST_MAX_REGISTRY_DATA bytes of the data */
+    unsigned int        DataLength;
+} BST_REGISTRY_EVENT;
+
 /* ------------------------------------------------------------------ */
 /* Commands: agent -> driver                                           */
 /* ------------------------------------------------------------------ */
@@ -151,6 +232,7 @@ typedef enum _BST_COMMAND_CODE {
     BstCmdSetScanGeneration = 8, /* in: BST_CMD_SET_SCAN_GENERATION, out: none */
     BstCmdCreateScanSection = 9, /* in: BST_CMD_SCAN_SECTION, out: BST_SCAN_SECTION_REPLY */
     BstCmdCloseScanSection  = 10,/* in: BST_CMD_SCAN_SECTION, out: none */
+    BstCmdSetTelemetry   = 11, /* in: BST_CMD_SET_TELEMETRY,   out: none */
 } BST_COMMAND_CODE;
 
 typedef struct _BST_COMMAND_HEADER {
@@ -176,6 +258,8 @@ typedef struct _BST_HELLO_REPLY {
 #define BST_CAP_REGISTRY_FILTER  0x00000004u
 #define BST_CAP_FILE_FILTER      0x00000008u
 #define BST_CAP_FILE_SCAN        0x00000010u
+#define BST_CAP_IMAGE_NOTIFY     0x00000020u
+#define BST_CAP_THREAD_NOTIFY    0x00000040u
 
 typedef struct _BST_CMD_SET_PROTECTION {
     BST_COMMAND_HEADER  Header;
@@ -237,6 +321,24 @@ typedef struct _BST_SCAN_SECTION_REPLY {
     unsigned long long  FileSize;
 } BST_SCAN_SECTION_REPLY;
 
+/* Telemetry beyond process creation. Each kind can be switched off; the
+ * registry kind only reports changes to persistence and defense-evasion
+ * locations, process access only handles to the watched processes (LSASS). */
+#define BST_TEL_FILE             0x00000001u
+#define BST_TEL_REGISTRY         0x00000002u
+#define BST_TEL_IMAGE            0x00000004u
+#define BST_TEL_DRIVER           0x00000008u
+#define BST_TEL_THREAD           0x00000010u
+#define BST_TEL_ACCESS           0x00000020u
+#define BST_MAX_WATCHED_PIDS     4u
+
+typedef struct _BST_CMD_SET_TELEMETRY {
+    BST_COMMAND_HEADER  Header;
+    unsigned int        Flags;                            /* BST_TEL_* */
+    unsigned int        WatchedPids[BST_MAX_WATCHED_PIDS]; /* process_access targets, 0 = unused */
+    unsigned int        Reserved;
+} BST_CMD_SET_TELEMETRY;
+
 #define BST_VERDICT_ALLOW 0u
 #define BST_VERDICT_BLOCK 1u
 
@@ -261,6 +363,8 @@ typedef struct _BST_DRIVER_STATS {
     unsigned long long  FileScanTimeouts;
     unsigned long long  FilesBlocked;
     unsigned long long  FileScansQueued;     /* asynchronous (on-write / large) */
+    unsigned long long  TelemetryEvents;     /* image, thread, access, file and registry events queued */
+    unsigned long long  TelemetryDropped;    /* telemetry dropped to keep room for process events */
 } BST_DRIVER_STATS;
 
 #pragma pack(pop)

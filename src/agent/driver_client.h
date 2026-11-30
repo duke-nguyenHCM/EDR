@@ -38,6 +38,7 @@ public:
     bool GetStats(BST_DRIVER_STATS& stats);
     bool SetScanMode(uint32_t flags, uint32_t timeoutMs, uint32_t maxSyncSizeMB);
     bool SetScanGeneration(uint32_t generation);
+    bool SetTelemetry(uint32_t flags, const std::vector<uint32_t>& watchedPids);
 
 private:
     struct Request;

@@ -1,6 +1,8 @@
 // Bastion Endpoint Security - agent core.
 #include "agent.h"
 
+#include <psapi.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cwctype>
@@ -91,6 +93,11 @@ std::shared_ptr<const sigma::RuleSet> Agent::sigmaRules() const {
     return sigma_;
 }
 
+std::shared_ptr<sigma::Correlator> Agent::correlator() const {
+    std::lock_guard<std::mutex> lock(rulesMu_);
+    return correlator_;
+}
+
 std::shared_ptr<const Policy> Agent::CurrentPolicy() const {
     std::lock_guard<std::mutex> lock(policyMu_);
     return policy_;
@@ -177,6 +184,7 @@ void Agent::Stop() {
     if (fileScan_) fileScan_->Stop();
     driver_.Disconnect();
     etw_.Stop();
+    network_.Stop();
     pipeCv_.notify_all();
     if (pipeline_.joinable()) pipeline_.join();
     if (scanner_) scanner_->Shutdown();
@@ -225,8 +233,45 @@ void Agent::ConfigureServiceRecovery() {
 
 // ======================================================================= sensors
 
+void Agent::ApplyTelemetryPolicy() {
+    auto policy = CurrentPolicy();
+    if (driverConnected_) {
+        uint32_t flags = 0;
+        if (policy->telemetryFile) flags |= BST_TEL_FILE;
+        if (policy->telemetryRegistry) flags |= BST_TEL_REGISTRY;
+        if (policy->telemetryImageLoad) flags |= BST_TEL_IMAGE;
+        if (policy->telemetryDriverLoad) flags |= BST_TEL_DRIVER;
+        if (policy->telemetryThreads) flags |= BST_TEL_THREAD;
+        if (policy->telemetryProcessAccess) flags |= BST_TEL_ACCESS;
+        uint32_t lsass = FindLsassPid();
+        driver_.SetTelemetry(flags, lsass ? std::vector<uint32_t>{lsass} : std::vector<uint32_t>{});
+        LOGI("telemetry flags 0x%X (lsass pid %u)", flags, lsass);
+    }
+    // Network and DNS telemetry come from ETW and work without the driver too.
+    bool net = policy->telemetryNetwork, dns = policy->telemetryDns;
+    if (net != networkTelemetry_ || dns != dnsTelemetry_ || (net || dns) != network_.Running()) {
+        std::string err;
+        network_.Stop();
+        if ((net || dns) && !network_.Start(net, dns, [this](RawEvent&& ev) { SubmitRaw(std::move(ev)); }, &err))
+            LOGW("network/DNS telemetry unavailable: %s", err.c_str());
+        networkTelemetry_ = net;
+        dnsTelemetry_ = dns;
+    }
+}
+
+uint32_t Agent::FindLsassPid() {
+    for (const auto& p : processes_.Running()) {
+        const std::wstring& img = p->image;
+        if (img.size() > 10 && _wcsicmp(img.c_str() + img.size() - 10, L"\\lsass.exe") == 0 &&
+            text::Lower(img).find(L"\\windows\\system32\\") != std::wstring::npos)
+            return p->pid;
+    }
+    return 0;
+}
+
 void Agent::ConnectSensors() {
     if (!ConnectDriver()) {
+        ApplyTelemetryPolicy();  // network and DNS telemetry still work
         LOGW("kernel sensor unavailable (%s); starting degraded ETW sensor", driverError_.c_str());
         std::string err;
         if (!etw_.Start([this](RawEvent&& ev) { SubmitRaw(std::move(ev)); }, &err))
@@ -264,6 +309,7 @@ bool Agent::ConnectDriver() {
                   });
     driverConnected_ = true;
     ApplyDriverPolicy();
+    ApplyTelemetryPolicy();
     if (hello.Capabilities & BST_CAP_FILE_SCAN) {
         std::string scanErr;
         if (!fileScan_) fileScan_ = std::make_unique<FileScanService>(*this);
@@ -370,11 +416,13 @@ Agent::Analysis Agent::Analyze(RawEvent& ev, bool synchronous) {
     if (!IsExcluded(p->image)) {
         if (auto rules = sigmaRules()) {
             ProcessSigmaEvent sigmaEvent(*p, files_);
-            a.sigmaMatches = rules->Evaluate(sigmaEvent);
+            auto all = rules->Evaluate(sigmaEvent);
+            std::vector<sigma::Match> correlations;
+            if (auto corr = correlator()) correlations = corr->Process(sigmaEvent, all);
             // Rules marked "generate: false" only feed correlation rules.
-            a.sigmaMatches.erase(std::remove_if(a.sigmaMatches.begin(), a.sigmaMatches.end(),
-                                                [](const sigma::Match& m) { return !m.rule->standalone; }),
-                                 a.sigmaMatches.end());
+            for (const auto& m : all)
+                if (m.rule->standalone) a.sigmaMatches.push_back(m);
+            a.sigmaMatches.insert(a.sigmaMatches.end(), correlations.begin(), correlations.end());
         }
         if (policy->onExecuteScan && !p->image.empty()) {
             auto verdict = scanner_->CheckImage(p->image, synchronous && policy->syncScanMaxMB > 0,
@@ -501,6 +549,337 @@ void Agent::HandleFileScanEvent(const RawEvent& ev) {
     scanner_->QueueFile(path, ev.pid, source);
 }
 
+// ======================================================================= telemetry
+
+std::wstring Agent::ProcessImage(uint32_t pid, std::wstring* user) {
+    if (auto p = processes_.Find(pid)) {
+        if (user) *user = p->user;
+        return p->image;
+    }
+    win::Handle h(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+    wchar_t path[MAX_PATH * 2];
+    DWORD len = static_cast<DWORD>(std::size(path));
+    if (h && QueryFullProcessImageNameW(h.Get(), 0, path, &len)) return std::wstring(path, len);
+    return {};
+}
+
+// Kernel image paths: \Device\HarddiskVolumeN\..., \SystemRoot\..., \??\C:\...
+std::wstring Agent::KernelPathToDos(const std::wstring& path) {
+    static const std::wstring kSystemRoot = L"\\SystemRoot\\";
+    if (path.size() > kSystemRoot.size() && _wcsnicmp(path.c_str(), kSystemRoot.c_str(), kSystemRoot.size()) == 0)
+        return win::JoinPath(win::ExpandEnv(L"%SystemRoot%"), path.substr(kSystemRoot.size()));
+    if (path.size() > 4 && path.compare(0, 4, L"\\??\\") == 0) return path.substr(4);
+    if (path.size() > 9 && _wcsnicmp(path.c_str(), L"system32\\", 9) == 0)
+        return win::JoinPath(win::ExpandEnv(L"%SystemRoot%"), path);
+    return paths_.ToDos(path);
+}
+
+// Network connections and DNS queries repeat constantly (keep-alive, retries):
+// one event per (process, endpoint) per minute is enough for detection.
+bool Agent::DuplicateTelemetry(const std::string& key, int64_t nowMs) {
+    std::lock_guard<std::mutex> lock(telemetryMu_);
+    auto it = recentTelemetry_.find(key);
+    if (it != recentTelemetry_.end() && nowMs - it->second < 60000) return true;
+    if (recentTelemetry_.size() > 20000) {
+        for (auto i = recentTelemetry_.begin(); i != recentTelemetry_.end();)
+            i = nowMs - i->second >= 60000 ? recentTelemetry_.erase(i) : std::next(i);
+        if (recentTelemetry_.size() > 20000) recentTelemetry_.clear();
+    }
+    recentTelemetry_[key] = nowMs;
+    return false;
+}
+
+namespace {
+
+// Module of `pid` that contains `address` (empty: not inside any module,
+// i.e. injected code).
+std::wstring ModuleContaining(uint32_t pid, uint64_t address) {
+    if (!address) return {};
+    win::Handle h(OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid));
+    if (!h) return {};
+    HMODULE modules[1024];
+    DWORD needed = 0;
+    if (!EnumProcessModulesEx(h.Get(), modules, sizeof(modules), &needed, LIST_MODULES_ALL)) return {};
+    size_t count = std::min<size_t>(needed / sizeof(HMODULE), std::size(modules));
+    for (size_t i = 0; i < count; ++i) {
+        MODULEINFO mi{};
+        if (!GetModuleInformation(h.Get(), modules[i], &mi, sizeof(mi))) continue;
+        uint64_t base = reinterpret_cast<uint64_t>(mi.lpBaseOfDll);
+        if (address >= base && address < base + mi.SizeOfImage) {
+            wchar_t path[MAX_PATH * 2];
+            DWORD n = GetModuleFileNameExW(h.Get(), modules[i], path, static_cast<DWORD>(std::size(path)));
+            return n ? std::wstring(path, n) : std::wstring();
+        }
+    }
+    return {};
+}
+
+const char* RegistryEventType(uint32_t kind) {
+    switch (kind) {
+        case BstRegistryCreateKey: return "CreateKey";
+        case BstRegistrySetValue: return "SetValue";
+        case BstRegistryDeleteKey: return "DeleteKey";
+        case BstRegistryDeleteValue: return "DeleteValue";
+        case BstRegistryRenameKey: return "RenameKey";
+        default: return "";
+    }
+}
+
+}  // namespace
+
+void Agent::HandleTelemetry(RawEvent& ev) {
+    using sigma::Category;
+    using sigma::Field;
+    const int64_t now = win::NowUnixMs();
+    auto policy = CurrentPolicy();
+
+    Category category = Category::FileEvent;
+    uint32_t actorPid = 0;     // process a response would terminate
+    std::wstring target;       // main object, for storage and threats
+    bool storeOnlyOnMatch = false;
+
+    switch (ev.type) {
+        case RawEvent::Type::ImageLoad:
+            category = (ev.flags & BST_IMAGE_FLAG_KERNEL) ? Category::DriverLoad : Category::ImageLoad;
+            break;
+        case RawEvent::Type::RemoteThread: category = Category::CreateRemoteThread; break;
+        case RawEvent::Type::ProcessAccess: category = Category::ProcessAccess; break;
+        case RawEvent::Type::FileActivity:
+            category = ev.kind == BstFileActivityRename   ? Category::FileRename
+                       : ev.kind == BstFileActivityDelete ? Category::FileDelete
+                                                          : Category::FileEvent;
+            break;
+        case RawEvent::Type::Registry:
+            category = ev.kind == BstRegistryCreateKey                                         ? Category::RegistryAdd
+                       : (ev.kind == BstRegistrySetValue || ev.kind == BstRegistryRenameKey) ? Category::RegistrySet
+                                                                                               : Category::RegistryDelete;
+            break;
+        case RawEvent::Type::Network: category = Category::NetworkConnection; break;
+        case RawEvent::Type::Dns: category = Category::DnsQuery; break;
+        default: return;
+    }
+
+    TelemetryEvent te(category, now, files_);
+    std::wstring image, user;
+    switch (ev.type) {
+        case RawEvent::Type::ImageLoad: {
+            std::wstring loaded = KernelPathToDos(ev.filePath);
+            te.Set(Field::ImageLoaded, loaded);
+            te.SetPeFile(loaded);
+            if (ev.signatureLevel != 0) {
+                bool signedImage = ev.signatureLevel >= 4;  // SE_SIGNING_LEVEL_AUTHENTICODE and above
+                te.Set(Field::Signed, signedImage ? L"true" : L"false");
+                te.Set(Field::SignatureStatus, signedImage ? L"Valid" : L"Unavailable");
+            }
+            target = loaded;
+            if (category == Category::ImageLoad) {
+                actorPid = ev.pid;
+                image = ProcessImage(ev.pid, &user);
+                if (!image.empty() && _wcsicmp(image.c_str(), loaded.c_str()) == 0) return;  // the program itself
+                te.Set(Field::Image, image);
+                te.Set(Field::ProcessId, std::to_wstring(ev.pid));
+                te.Set(Field::User, user);
+                storeOnlyOnMatch = true;  // hundreds per process start
+            }
+            break;
+        }
+        case RawEvent::Type::RemoteThread: {
+            std::wstring targetUser;
+            image = ProcessImage(ev.sourcePid, &user);
+            std::wstring targetImage = ProcessImage(ev.targetPid, &targetUser);
+            actorPid = ev.sourcePid;
+            te.Set(Field::SourceImage, image);
+            te.Set(Field::TargetImage, targetImage);
+            te.Set(Field::SourceProcessId, std::to_wstring(ev.sourcePid));
+            te.Set(Field::TargetProcessId, std::to_wstring(ev.targetPid));
+            te.Set(Field::SourceUser, user);
+            te.Set(Field::TargetUser, targetUser);
+            te.Set(Field::StartAddress, Hex(ev.startAddress, false));
+            te.Set(Field::StartModule, ModuleContaining(ev.targetPid, ev.startAddress));
+            target = targetImage;
+            break;
+        }
+        case RawEvent::Type::ProcessAccess: {
+            std::wstring targetUser;
+            image = ProcessImage(ev.sourcePid, &user);
+            std::wstring targetImage = ProcessImage(ev.targetPid, &targetUser);
+            actorPid = ev.sourcePid;
+            te.Set(Field::SourceImage, image);
+            te.Set(Field::TargetImage, targetImage);
+            te.Set(Field::SourceProcessId, std::to_wstring(ev.sourcePid));
+            te.Set(Field::TargetProcessId, std::to_wstring(ev.targetPid));
+            te.Set(Field::SourceUser, user);
+            te.Set(Field::TargetUser, targetUser);
+            te.Set(Field::GrantedAccess, Hex(ev.access));
+            target = targetImage;
+            break;
+        }
+        case RawEvent::Type::FileActivity:
+            actorPid = ev.pid;
+            image = ProcessImage(ev.pid, &user);
+            target = paths_.ToDos(ev.filePath);
+            te.Set(Field::Image, image);
+            te.Set(Field::ProcessId, std::to_wstring(ev.pid));
+            te.Set(Field::User, user);
+            te.Set(Field::TargetFilename, target);
+            if (!ev.sourcePath.empty()) te.Set(Field::SourceFilename, paths_.ToDos(ev.sourcePath));
+            break;
+        case RawEvent::Type::Registry: {
+            actorPid = ev.pid;
+            image = ProcessImage(ev.pid, &user);
+            std::wstring key = RegistryPathToSysmon(ev.regKey);
+            target = key;
+            if (ev.kind == BstRegistrySetValue || ev.kind == BstRegistryDeleteValue)
+                target += L"\\" + (ev.regValue.empty() ? std::wstring(L"(Default)") : ev.regValue);
+            te.Set(Field::Image, image);
+            te.Set(Field::ProcessId, std::to_wstring(ev.pid));
+            te.Set(Field::User, user);
+            te.Set(Field::EventType, text::Widen(RegistryEventType(ev.kind)));
+            te.Set(Field::TargetObject, target);
+            if (ev.kind == BstRegistrySetValue) te.Set(Field::Details, RegistryDetails(ev.regType, ev.regData, ev.regDataSize));
+            if (ev.kind == BstRegistryRenameKey) te.Set(Field::Details, ev.regValue);
+            break;
+        }
+        case RawEvent::Type::Network: {
+            if (DuplicateTelemetry("net|" + std::to_string(ev.pid) + "|" + text::Narrow(ev.remoteIp) + "|" +
+                                       std::to_string(ev.remotePort) + "|" + (ev.initiated ? "o" : "i"),
+                                   now))
+                return;
+            actorPid = ev.pid;
+            image = ProcessImage(ev.pid, &user);
+            te.Set(Field::Image, image);
+            te.Set(Field::ProcessId, std::to_wstring(ev.pid));
+            te.Set(Field::User, user);
+            te.Set(Field::Protocol, ev.protocol);
+            te.Set(Field::Initiated, ev.initiated ? L"true" : L"false");
+            te.Set(Field::SourceIp, ev.localIp);
+            te.Set(Field::SourcePort, std::to_wstring(ev.localPort));
+            te.Set(Field::DestinationIp, ev.remoteIp);
+            te.Set(Field::DestinationPort, std::to_wstring(ev.remotePort));
+            te.Set(Field::DestinationIsIpv6, ev.ipv6 ? L"true" : L"false");
+            {
+                std::lock_guard<std::mutex> lock(telemetryMu_);
+                auto it = dnsNames_.find(ev.remoteIp);
+                if (it != dnsNames_.end()) te.Set(Field::DestinationHostname, it->second);
+            }
+            target = ev.remoteIp + L":" + std::to_wstring(ev.remotePort);
+            break;
+        }
+        case RawEvent::Type::Dns: {
+            // Remember answers so connections can be attributed to host names.
+            {
+                std::lock_guard<std::mutex> lock(telemetryMu_);
+                std::wstring results = ev.queryResults;
+                size_t start = 0;
+                while (start < results.size()) {
+                    size_t end = results.find(L';', start);
+                    std::wstring ip = results.substr(start, end == std::wstring::npos ? std::wstring::npos : end - start);
+                    if (ip.rfind(L"::ffff:", 0) == 0) ip = ip.substr(7);
+                    if (!ip.empty() && ip.find_first_not_of(L"0123456789abcdefABCDEF.:") == std::wstring::npos) {
+                        if (dnsNames_.size() > 8192) dnsNames_.clear();
+                        dnsNames_[ip] = ev.queryName;
+                    }
+                    if (end == std::wstring::npos) break;
+                    start = end + 1;
+                }
+            }
+            if (DuplicateTelemetry("dns|" + std::to_string(ev.pid) + "|" + text::Narrow(text::Lower(ev.queryName)), now))
+                return;
+            actorPid = ev.pid;
+            image = ProcessImage(ev.pid, &user);
+            te.Set(Field::Image, image);
+            te.Set(Field::ProcessId, std::to_wstring(ev.pid));
+            te.Set(Field::User, user);
+            te.Set(Field::QueryName, ev.queryName);
+            te.Set(Field::QueryStatus, std::to_wstring(ev.queryStatus));
+            te.Set(Field::QueryResults, ev.queryResults);
+            target = ev.queryName;
+            break;
+        }
+        default:
+            return;
+    }
+
+    // ---- detection
+    std::vector<sigma::Match> matches;
+    if (auto rules = sigmaRules()) {
+        auto all = rules->Evaluate(te);
+        std::vector<sigma::Match> correlations;
+        if (auto corr = correlator()) correlations = corr->Process(te, all);
+        for (const auto& m : all)
+            if (m.rule->standalone) matches.push_back(m);
+        matches.insert(matches.end(), correlations.begin(), correlations.end());
+    }
+
+    // ---- response: terminate the acting process for rules at or above the
+    // response level (detection happens after the fact: nothing to block).
+    std::string verdict = matches.empty() ? "" : "alert";
+    std::string killError;
+    bool respond = false;
+    if (policy->protectMode && actorPid > 4 && !IsExcluded(image)) {
+        for (const auto& m : matches)
+            if (m.rule->level >= policy->responseLevel) respond = true;
+    }
+    if (respond) {
+        KillResult kr = remediator_.Kill(actorPid, false);
+        verdict = kr.ok ? "killed" : "kill_failed";
+        killError = kr.error;
+    }
+
+    json fields = te.ToJson();
+    const std::string categoryName = sigma::CategoryName(category);
+    {
+        std::lock_guard<std::mutex> lock(telemetryMu_);
+        ++telemetryCounts_[categoryName];
+    }
+    for (const auto& m : matches) {
+        const sigma::RuleInfo& r = *m.rule;
+        bool responded = respond && r.level >= policy->responseLevel;
+        ThreatRecord t;
+        t.ts = now;
+        t.engine = "sigma";
+        t.ruleId = r.id;
+        t.ruleName = r.title;
+        t.severity = sigma::LevelName(r.level);
+        t.action = responded ? verdict : "alert";
+        t.status = (responded && verdict == "killed") ? "mitigated" : "active";
+        t.path = text::Narrow(image.empty() ? target : image);
+        t.pid = actorPid;
+        t.user = text::Narrow(user);
+        if (auto p = processes_.Find(actorPid)) {
+            t.commandLine = text::Narrow(p->commandLine);
+            t.parentImage = text::Narrow(p->parentImage);
+        }
+        t.description = r.description;
+        json tactics;
+        SplitAttackTags(r.tags, t.mitre, tactics);
+        json details = {{"ruleSource", r.source},     {"tactics", tactics},
+                        {"tags", r.tags},             {"references", r.references},
+                        {"falsepositives", r.falsepositives},
+                        {"category", categoryName},   {"target", text::Narrow(target)},
+                        {"fields", fields},           {"verdict", verdict},
+                        {"correlation", r.correlation}};
+        if (!killError.empty()) details["killError"] = killError;
+        t.details = details.dump(-1, ' ', false, json::error_handler_t::replace);
+        RaiseThreat(t);
+    }
+
+    // ---- storage
+    if (storeOnlyOnMatch && matches.empty()) return;
+    TelemetryRecord rec;
+    rec.ts = now;
+    rec.category = categoryName;
+    rec.pid = actorPid;
+    rec.image = text::Narrow(image);
+    rec.target = text::Narrow(target);
+    rec.user = text::Narrow(user);
+    rec.fields = fields.dump(-1, ' ', false, json::error_handler_t::replace);
+    rec.verdict = verdict;
+    rec.threats = static_cast<int>(matches.size());
+    if (!matches.empty()) Broadcast("telemetry", ToJson(rec));
+    storage_.QueueTelemetry(std::move(rec));
+}
+
 void Agent::HandleTamper(const RawEvent& ev) {
     static const char* kNames[] = {"",
                                    "Attempt to terminate or inject into the Bastion agent",
@@ -575,6 +954,15 @@ void Agent::PipelineLoop() {
                         break;
                     case RawEvent::Type::FileScan:
                         HandleFileScanEvent(ev);
+                        break;
+                    case RawEvent::Type::ImageLoad:
+                    case RawEvent::Type::RemoteThread:
+                    case RawEvent::Type::ProcessAccess:
+                    case RawEvent::Type::FileActivity:
+                    case RawEvent::Type::Registry:
+                    case RawEvent::Type::Network:
+                    case RawEvent::Type::Dns:
+                        HandleTelemetry(ev);
                         break;
                 }
             } catch (const std::exception& e) {
@@ -723,6 +1111,7 @@ void Agent::LoadRules() {
     {
         std::lock_guard<std::mutex> lock(rulesMu_);
         sigma_ = rules;
+        correlator_ = std::make_shared<sigma::Correlator>(rules);
     }
     LOGI("sigma: %zu of %zu rules active", supported, total);
     yara_.Load({{paths.builtinYara, true}, {paths.customYara, false}}, policy->disabledYaraRules);
@@ -900,6 +1289,12 @@ json Agent::StatusJson() {
           {"runningProcesses", processes_.Running().size()},
           {"suppressedThreats", suppressedThreats_.load()}}},
         {"scan", scanner_->Status()},
+        {"telemetry", [&] {
+             std::lock_guard<std::mutex> lock(telemetryMu_);
+             json t = json::object();
+             for (const auto& [k, v] : telemetryCounts_) t[k] = v;
+             return t;
+         }()},
         {"lastScan", lastScan},
         {"clients", ipc_.ClientCount()},
     };
@@ -1019,6 +1414,13 @@ json Agent::HandleRequest(const std::string& cmd, const json& args, bool trusted
     }
 
     // ---- telemetry
+    if (cmd == "telemetry.list") {
+        auto items = storage_.ListTelemetry(static_cast<int>(std::clamp<int64_t>(argInt("limit", 200), 1, 2000)),
+                                            argInt("beforeId", 0), argStr("category"), argStr("search"));
+        json arr = json::array();
+        for (const auto& t : items) arr.push_back(ToJson(t));
+        return json{{"items", arr}};
+    }
     if (cmd == "events.list") {
         auto items = storage_.ListEvents(static_cast<int>(std::clamp<int64_t>(argInt("limit", 200), 1, 2000)),
                                          argInt("beforeId", 0), argStr("search"));
@@ -1159,6 +1561,7 @@ json Agent::HandleRequest(const std::string& cmd, const json& args, bool trusted
                             next.disabledYaraRules != current.disabledYaraRules;
         UpdatePolicy(next, true);
         ApplyDriverPolicy();
+        ApplyTelemetryPolicy();
         if (rulesChanged) LoadRules();
         if (current.tamperProtection != next.tamperProtection && onControlsChanged_) onControlsChanged_();
         LOGI("policy updated");

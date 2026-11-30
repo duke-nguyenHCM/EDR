@@ -249,6 +249,7 @@ NTSTATUS DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_STRING Regi
     /* Telemetry and protection sources are individually optional: a failure
      * degrades capabilities (reported to the agent) instead of failing load. */
     BstProcessInitialize();
+    BstTelemetryInitialize();
     BstObInitialize();
     BstRegistryInitialize();
 
@@ -257,6 +258,7 @@ NTSTATUS DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_STRING Regi
         BST_ERR("FltStartFiltering failed 0x%08X", status);
         BstRegistryShutdown();
         BstObShutdown();
+        BstTelemetryShutdown();
         BstProcessShutdown();
         BstCommShutdown();
         goto FailFilter;

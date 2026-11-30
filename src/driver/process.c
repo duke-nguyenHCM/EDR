@@ -307,6 +307,8 @@ static VOID BstOnProcessCreate(_In_ PEPROCESS Process, _In_ HANDLE ProcessId,
     LONGLONG createTime = PsGetProcessCreateTimeQuadPart(Process);
     ULONG flags = 0;
 
+    BstTelemetryNoteNewProcess(ProcessId, creatorPid);
+
     if (NT_SUCCESS(BstGetProcessImageName(Process, &image)) && image != NULL) {
         imageName = image;
     } else if (CreateInfo->FileOpenNameAvailable && CreateInfo->ImageFileName != NULL) {

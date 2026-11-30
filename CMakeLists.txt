@@ -60,6 +60,8 @@ add_executable(BastionAgent
   src/agent/file_scan_service.cpp
   src/agent/enrich.cpp
   src/agent/etw_monitor.cpp
+  src/agent/etw_network.cpp
+  src/agent/telemetry.cpp
   src/agent/ipc_server.cpp
   src/agent/log.cpp
   src/agent/process_table.cpp
@@ -71,7 +73,7 @@ add_executable(BastionAgent
 target_link_libraries(BastionAgent PRIVATE
   bastion_common bastion_sigma
   unofficial::libyara::libyara unofficial::sqlite3::sqlite3
-  fltlib tdh bcrypt version crypt32 ws2_32)
+  fltlib tdh bcrypt version crypt32 ws2_32 psapi)
 
 # ---------------------------------------------------------------- command line
 add_executable(bastionctl
